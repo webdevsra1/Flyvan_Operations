@@ -10,6 +10,7 @@ import {
   weekStart,
   type Station,
 } from '../lib/constants';
+import { FLYVAN_MARK_PNG_BASE64 } from '../lib/logo-mark';
 import { invoicePresentation, type InvoiceRow } from './invoices';
 
 function winAnsiSafe(value: string | null | undefined): string {
@@ -265,6 +266,21 @@ export async function generateFlyvanInvoicePdf(row: InvoiceRow, billToAddress = 
       color: rgb(0.76, 0.78, 0.84),
     });
   };
+
+  try {
+    const logoBytes = Buffer.from(FLYVAN_MARK_PNG_BASE64, 'base64');
+    const logoImg = await pdfDoc.embedPng(logoBytes);
+    const drawH = 38;
+    const drawW = (logoImg.width / logoImg.height) * drawH;
+    page.drawImage(logoImg, {
+      x: 540 - drawW,
+      y: 766,
+      width: drawW,
+      height: drawH,
+    });
+  } catch {
+    // Continue with text-only header if PNG embedding is unavailable
+  }
 
   text(55, 775, 23, 'INVOICE', true);
   text(55, 745, 10, `Ref.No: ${p.reference}`, true);

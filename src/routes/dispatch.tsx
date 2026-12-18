@@ -352,7 +352,15 @@ dispatchRoutes.get('/dispatch', async (c) => {
           <input type="hidden" name="day" value={date} />
           <input type="hidden" name="station" value={station} />
           <Field label="Route Sheet Screenshot (JPG or PNG)" required className="min-w-[240px] flex-1">
-            <input name="sheet" type="file" accept="image/jpeg,image/png" required class="text-sm" />
+            <div
+              data-dropzone
+              class="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/70 p-3.5 transition"
+            >
+              <input name="sheet" type="file" accept="image/jpeg,image/png" required class="text-sm" />
+              <p data-file-summary class="mt-1.5 text-xs text-slate-500">
+                Drag &amp; drop a clear route screenshot (JPG/PNG), or click to browse.
+              </p>
+            </div>
           </Field>
           <PrimaryButton label="Extract Routes (AI)" />
         </form>

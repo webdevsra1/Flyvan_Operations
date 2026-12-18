@@ -210,6 +210,107 @@
     });
   }
 
+  // Clean stale ?success= / ?error= params from the URL so refresh won't re-show old alerts
+  try {
+    const cleanUrl = new URL(location.href);
+    let changed = false;
+    for (const key of ['success', 'error']) {
+      if (cleanUrl.searchParams.has(key)) {
+        cleanUrl.searchParams.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) {
+      history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+    }
+  } catch {}
+
+  // Live driver search & quick filter chips on /drivers
+  const driverRows = Array.from(document.querySelectorAll('[data-driver-row]'));
+  const driverSearch = document.querySelector('[data-driver-search]');
+  const driverChips = Array.from(document.querySelectorAll('[data-driver-chip]'));
+  const driverCount = document.querySelector('[data-driver-count]');
+  if (driverRows.length && (driverSearch || driverChips.length)) {
+    let activeChip = 'all';
+    const applyDriverFilters = () => {
+      const q = (driverSearch?.value ?? '').trim().toLowerCase();
+      let shown = 0;
+      for (const row of driverRows) {
+        const hay = row.getAttribute('data-search') ?? '';
+        const status = row.getAttribute('data-status') ?? '';
+        const isPending = row.getAttribute('data-pending') === '1';
+        const isMissing = row.getAttribute('data-missing') === '1';
+        const chipMatch =
+          activeChip === 'all' ||
+          (activeChip === 'pending' && isPending) ||
+          (activeChip === 'missing' && isMissing) ||
+          (activeChip === 'active' && status === 'active') ||
+          (activeChip === 'onboarding' && status === 'onboarding');
+        const textMatch = !q || hay.includes(q);
+        const visible = chipMatch && textMatch;
+        row.classList.toggle('hidden', !visible);
+        if (visible) shown++;
+      }
+      if (driverCount) driverCount.textContent = String(shown);
+    };
+
+    driverSearch?.addEventListener('input', applyDriverFilters);
+    for (const chip of driverChips) {
+      chip.addEventListener('click', () => {
+        activeChip = chip.getAttribute('data-driver-chip') || 'all';
+        for (const c of driverChips) {
+          const selected = c === chip;
+          c.setAttribute('aria-pressed', String(selected));
+          c.classList.toggle('border-brand-300', selected);
+          c.classList.toggle('bg-brand-50', selected);
+          c.classList.toggle('text-brand-700', selected);
+          c.classList.toggle('border-slate-200', !selected);
+          c.classList.toggle('bg-white', !selected);
+          c.classList.toggle('text-slate-600', !selected);
+        }
+        applyDriverFilters();
+      });
+    }
+  }
+
+  // Drag-and-drop file upload zones with live count/size readout
+  for (const zone of document.querySelectorAll('[data-dropzone]')) {
+    const input = zone.querySelector('input[type="file"]');
+    const summary = zone.querySelector('[data-file-summary]');
+    if (!input) continue;
+    const defaultText = summary?.textContent ?? '';
+    const updateSummary = () => {
+      if (!summary) return;
+      const files = input.files ? Array.from(input.files) : [];
+      if (!files.length) {
+        summary.textContent = defaultText;
+        return;
+      }
+      const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+      const mb = (totalBytes / (1024 * 1024)).toFixed(2);
+      summary.textContent = `${files.length} file${files.length === 1 ? '' : 's'} selected (${mb} MB total).`;
+    };
+    input.addEventListener('change', updateSummary);
+    for (const ev of ['dragenter', 'dragover']) {
+      zone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        zone.classList.add('border-brand-300', 'bg-brand-50/50');
+      });
+    }
+    for (const ev of ['dragleave', 'drop']) {
+      zone.addEventListener(ev, () => {
+        zone.classList.remove('border-brand-300', 'bg-brand-50/50');
+      });
+    }
+    zone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      if (e.dataTransfer?.files?.length) {
+        input.files = e.dataTransfer.files;
+        updateSummary();
+      }
+    });
+  }
+
   // Dispatch split toggle (only show split fields when kind === 'Split')
   const eventKind = document.getElementById('dispatch-event-kind');
   const splitFields = document.getElementById('dispatch-split-fields');

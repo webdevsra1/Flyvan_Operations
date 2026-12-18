@@ -64,7 +64,7 @@ fleetRoutes.get('/fleet', async (c) => {
   const today = dayNow();
   const defaultSunday = weekdayIndex(today) === 6 ? today : offsetDay(weekStart(today), -1);
 
-  const [vansRes, ownedVansRes, mileageAllRes, repairsAllRes] = await Promise.all([
+  const [vansRes, ownedVansRes, mileageAllRes, repairsAllRes, lastOilRes] = await Promise.all([
     user.isAdmin
       ? c.env.DB.prepare('SELECT * FROM fleet ORDER BY station, name').all<FleetRow>()
       : c.env.DB.prepare('SELECT * FROM fleet WHERE station = ? ORDER BY name')
@@ -133,10 +133,33 @@ fleetRoutes.get('/fleet', async (c) => {
         )
           .bind(user.station)
           .all<RepairRow & { van_id: number }>(),
+    user.isAdmin
+      ? c.env.DB.prepare(
+          `SELECT fo.van_id, fo.odometer
+           FROM (
+             SELECT van_id, odometer, ROW_NUMBER() OVER (PARTITION BY van_id ORDER BY day DESC, id DESC) AS rn
+             FROM fleet_repairs
+             WHERE kind = 'Oil change'
+           ) fo
+           WHERE fo.rn = 1`,
+        ).all<{ van_id: number; odometer: number }>()
+      : c.env.DB.prepare(
+          `SELECT fo.van_id, fo.odometer
+           FROM (
+             SELECT r.van_id, r.odometer, ROW_NUMBER() OVER (PARTITION BY r.van_id ORDER BY r.day DESC, r.id DESC) AS rn
+             FROM fleet_repairs r
+             JOIN fleet f ON f.id = r.van_id
+             WHERE r.kind = 'Oil change' AND f.station = ?
+           ) fo
+           WHERE fo.rn = 1`,
+        )
+          .bind(user.station)
+          .all<{ van_id: number; odometer: number }>(),
   ]);
 
   const vans = vansRes.results;
   const ownedVans = ownedVansRes.results;
+  const lastOilByVan = new Map(lastOilRes.results.map((r) => [r.van_id, r.odometer]));
 
   const mileageByVan = new Map<number, MileageRow[]>();
   for (const m of mileageAllRes.results) {
@@ -163,8 +186,7 @@ fleetRoutes.get('/fleet', async (c) => {
     const mileage = mileageByVan.get(v.id) ?? [];
     const repairs = repairsByVan.get(v.id) ?? [];
     const latestMileage = mileage[0] ?? null;
-    const lastOil = repairs.find((r) => r.kind === 'Oil change') ?? null;
-    const baseline = lastOil?.odometer ?? v.oil_change_km;
+    const baseline = lastOilByVan.get(v.id) ?? v.oil_change_km;
     const distance =
       latestMileage && baseline !== null && baseline !== undefined ? latestMileage.odometer - baseline : null;
     const missingSunday =

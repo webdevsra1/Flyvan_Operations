@@ -359,7 +359,15 @@ financeRoutes.get('/invoices', async (c) => {
             data-loading-text="Parsing & archiving Intelcom PDFs..."
           >
             <Field label="Intelcom PDF Invoices" required>
-              <input name="invoice" type="file" accept="application/pdf,.pdf" multiple required class="text-sm" />
+              <div
+                data-dropzone
+                class="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/70 p-4 transition"
+              >
+                <input name="invoice" type="file" accept="application/pdf,.pdf" multiple required class="text-sm" />
+                <p data-file-summary class="mt-2 text-xs text-slate-500">
+                  Drag &amp; drop up to 20 PDF files here (max 5 MB each, 30 MB total), or click to browse.
+                </p>
+              </div>
             </Field>
             <PrimaryButton label="Upload & Match Invoices" />
           </form>

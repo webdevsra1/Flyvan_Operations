@@ -695,7 +695,13 @@ driverRoutes.get('/drivers', async (c) => {
       <Card>
         <form method="get" action="/drivers" class="flex flex-wrap items-end gap-3">
           <Field label="Search Drivers" className="min-w-[220px] flex-1">
-            <input name="q" type="search" value={search} placeholder="Name, Driver ID, phone, or email" />
+            <input
+              name="q"
+              type="search"
+              value={search}
+              data-driver-search
+              placeholder="Name, Driver ID, phone, or email (filters instantly)"
+            />
           </Field>
           {user.isAdmin && (
             <Field label="Station" className="w-36">
@@ -718,8 +724,30 @@ driverRoutes.get('/drivers', async (c) => {
           <PrimaryButton label="Search" />
           <SecondaryButton label="Add Driver" href="/onboarding" />
         </form>
+        <div class="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="Quick driver filters">
+          {[
+            ['all', 'All'],
+            ['pending', 'Pending Review'],
+            ['missing', 'Missing Docs'],
+            ['active', 'Active'],
+            ['onboarding', 'Onboarding'],
+          ].map(([key, label]) => (
+            <button
+              type="button"
+              data-driver-chip={key}
+              aria-pressed={key === 'all' ? 'true' : 'false'}
+              class={`rounded-full border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                key === 'all'
+                  ? 'border-brand-300 bg-brand-50 text-brand-700'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <p class="mt-3 text-xs text-slate-500">
-          Showing {filtered.length} driver{filtered.length === 1 ? '' : 's'}. Click any row to expand documents, onboarding links, and edit controls.
+          Showing <span data-driver-count>{filtered.length}</span> driver{filtered.length === 1 ? '' : 's'}. Click any row to expand documents, onboarding links, and edit controls.
         </p>
       </Card>
 
@@ -741,6 +769,9 @@ driverRoutes.get('/drivers', async (c) => {
             const bundle = bundles[idx];
             const missing = computeMissingFields(d, bundle);
             const hasPending = Boolean(bundle.submission);
+            const searchBlob = [d.name, d.driver_code, d.address, d.email, d.phone, d.station, d.status]
+              .map((v) => String(v ?? '').toLowerCase())
+              .join(' ');
             const borderTone = hasPending
               ? 'border-l-4 border-l-amber-500 bg-amber-50/40'
               : missing.length
@@ -754,7 +785,14 @@ driverRoutes.get('/drivers', async (c) => {
                 : 'Profile complete';
 
             return (
-              <div class={`border-b border-slate-200 last:border-b-0 ${borderTone}`}>
+              <div
+                data-driver-row
+                data-search={searchBlob}
+                data-status={d.status.toLowerCase()}
+                data-pending={hasPending ? '1' : '0'}
+                data-missing={missing.length > 0 ? '1' : '0'}
+                class={`border-b border-slate-200 last:border-b-0 ${borderTone}`}
+              >
                 <details id={`driver-${d.id}`} class="group">
                   <summary class="grid cursor-pointer grid-cols-1 gap-2 px-4 py-3 text-sm hover:bg-brand-50/50 md:grid-cols-12 md:items-center md:gap-3">
                     <span class="font-mono font-bold text-brand-700 md:col-span-1">
