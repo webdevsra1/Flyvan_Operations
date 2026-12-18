@@ -1,0 +1,593 @@
+import { SELF, env } from 'cloudflare:test';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import { dayNow, effectiveDateToronto, offsetDay, weekStart, weekdayIndex } from '../src/lib/constants';
+import { extractFirstPageLayoutText } from '../src/services/pdf';
+
+declare const __TEST_DRIVER_PDF_B64__: string;
+declare const __TEST_RENTAL_PDF_B64__: string;
+
+const BASE = 'http://example.com';
+
+const TINY_PNG = Uint8Array.from(
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9xps4AAAAASUVORK5CYII=',
+    'base64',
+  ),
+);
+
+class TestClient {
+  cookie = '';
+
+  async request(
+    path: string,
+    opts: {
+      method?: 'GET' | 'POST';
+      form?: Record<string, string>;
+      multipart?: FormData;
+      origin?: string | null;
+    } = {},
+  ) {
+    const method = opts.method ?? 'GET';
+    const headers = new Headers();
+    if (this.cookie) headers.set('Cookie', this.cookie);
+    if (method === 'POST' && opts.origin !== null) {
+      headers.set('Origin', opts.origin ?? BASE);
+    }
+
+    let body: BodyInit | undefined;
+    if (opts.multipart) {
+      body = opts.multipart;
+    } else if (opts.form) {
+      body = new URLSearchParams(opts.form);
+      headers.set('Content-Type', 'application/x-www-form-urlencoded');
+    }
+
+    const res = await SELF.fetch(`${BASE}${path}`, {
+      method,
+      headers,
+      body,
+      redirect: 'manual',
+    });
+
+    const setCookie = res.headers.get('set-cookie');
+    if (setCookie) {
+      const pair = setCookie.split(';')[0];
+      if (pair.endsWith('=')) this.cookie = '';
+      else this.cookie = pair;
+    }
+
+    return res;
+  }
+}
+
+async function createSyntheticIntelcomPdf(params: {
+  driverCode: string;
+  stationCode: 'OTTA' | 'PEMB';
+  weekMonday: string;
+  reference: string;
+  parcels: number;
+  totalDollars: string;
+  extraTxDate?: string;
+}): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([612, 792]);
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+
+  const lines = [
+    `Driver: ${params.driverCode}`,
+    `Station: ${params.stationCode}`,
+    `From: ${params.weekMonday}`,
+    `Week reference: ${params.reference}`,
+    'Transaction summary',
+    `${params.weekMonday} 1 120 $480.00`,
+    ...(params.extraTxDate ? [`${params.extraTxDate} 1 40 $120.00`] : []),
+    `Total 5 ${params.parcels} $${params.totalDollars}`,
+    `Total invoice $${params.totalDollars}`,
+    'Manual Fees Detail',
+  ];
+
+  let y = 740;
+  for (const line of lines) {
+    page.drawText(line, { x: 40, y, size: 11, font });
+    y -= 20;
+  }
+
+  return doc.save();
+}
+
+describe('Flyvan Operations end-to-end Workers suite', () => {
+  it('runs auth, admin user management, contracts, onboarding, fleet, dispatch, and Intelcom billing flows', async () => {
+    const admin = new TestClient();
+
+    // 1. Health & CSRF protection
+    const health = await admin.request('/healthz');
+    expect(health.status).toBe(200);
+    expect(await health.text()).toBe('ok');
+
+    const badOrigin = await admin.request('/setup', {
+      method: 'POST',
+      origin: 'https://evil.example',
+      form: { bootstrap_secret: 'x' },
+    });
+    expect(badOrigin.status).toBe(403);
+
+    // 2. First-run admin bootstrap (empty DB -> /setup)
+    const loginRedirect = await admin.request('/login');
+    expect(loginRedirect.status).toBe(302);
+    expect(loginRedirect.headers.get('location')).toBe('/setup');
+
+    const badSetup = await admin.request('/setup', {
+      method: 'POST',
+      form: {
+        bootstrap_secret: 'wrong-secret',
+        full_name: 'Owner Admin',
+        username: 'owneradmin',
+        password: 'StrongAdminPassword123!',
+      },
+    });
+    expect(badSetup.status).toBe(401);
+
+    const setupOk = await admin.request('/setup', {
+      method: 'POST',
+      form: {
+        bootstrap_secret: 'test-bootstrap-secret-2026',
+        full_name: 'Owner Admin',
+        username: 'owneradmin',
+        password: 'StrongAdminPassword123!',
+      },
+    });
+    expect(setupOk.status).toBe(302);
+    expect(setupOk.headers.get('location')).toBe('/');
+
+    // Setup should now lock out
+    const postSetup = await admin.request('/setup');
+    expect(postSetup.status).toBe(302);
+
+    // 3. Admin creates & controls station supervisor account
+    const createSup = await admin.request('/users', {
+      method: 'POST',
+      form: {
+        full_name: 'Pembroke Lead',
+        username: 'pemblead',
+        role: 'supervisor',
+        station: 'Pembroke',
+        password: 'PembSupervisor99!',
+      },
+    });
+    expect(createSup.status).toBe(302);
+
+    const sup = new TestClient();
+    const supLogin = await sup.request('/login', {
+      method: 'POST',
+      form: { username: 'pemblead', password: 'PembSupervisor99!' },
+    });
+    expect(supLogin.status).toBe(302);
+    expect(supLogin.headers.get('location')).toBe('/');
+
+    // Supervisor cannot access admin-only pages
+    expect((await sup.request('/users')).status).toBe(403);
+    expect((await sup.request('/contracts')).status).toBe(403);
+    expect((await sup.request('/invoices')).status).toBe(403);
+    expect((await sup.request('/audit')).status).toBe(403);
+
+    // 4. Admin uploads the real 2027 contract PDF templates
+    const driverPdfBytes = Uint8Array.from(Buffer.from(__TEST_DRIVER_PDF_B64__, 'base64'));
+    const rentalPdfBytes = Uint8Array.from(Buffer.from(__TEST_RENTAL_PDF_B64__, 'base64'));
+
+    const up1 = new FormData();
+    up1.set('title', 'Flyvan Driver Services Agreement 2027');
+    up1.set('kind', 'general');
+    up1.set('document', new File([driverPdfBytes], 'driver-2027.pdf', { type: 'application/pdf' }));
+    expect((await admin.request('/contracts', { method: 'POST', multipart: up1 })).status).toBe(302);
+
+    const up2 = new FormData();
+    up2.set('title', 'Flyvan Vehicle Rental Agreement 2027');
+    up2.set('kind', 'rental');
+    up2.set('document', new File([rentalPdfBytes], 'rental-2027.pdf', { type: 'application/pdf' }));
+    expect((await admin.request('/contracts', { method: 'POST', multipart: up2 })).status).toBe(302);
+
+    // 5. Create Ottawa driver (id=1) and Pembroke driver (id=2)
+    await admin.request('/drivers', {
+      method: 'POST',
+      form: { name: 'Alex Mercer', driver_code: 'T1001', station: 'Ottawa', status: 'Onboarding' },
+    });
+    await admin.request('/drivers', {
+      method: 'POST',
+      form: { name: 'Taylor Grant', driver_code: 'T2002', station: 'Pembroke', status: 'Onboarding' },
+    });
+
+    // Supervisor station isolation: Pembroke supervisor cannot view Ottawa dispatch or edit Ottawa driver
+    expect((await sup.request('/dispatch?station=Ottawa')).status).toBe(403);
+    expect(
+      (
+        await sup.request('/drivers/1/quick', {
+          method: 'POST',
+          form: { status: 'Active', insurance: 'Added' },
+        })
+      ).status,
+    ).toBe(404);
+
+    // 6. Rental onboarding path + contract PDF personalization + e-sign verification
+    const inviteRes = await admin.request('/drivers/1/invite', {
+      method: 'POST',
+      form: { contract_1: 'yes' },
+    });
+    expect(inviteRes.status).toBe(200);
+    const inviteHtml = await inviteRes.text();
+    const linkMatch = inviteHtml.match(/http:\/\/example\.com(\/onboard\/[A-Za-z0-9_-]{32,64})/);
+    expect(linkMatch).toBeTruthy();
+    const invitePath = linkMatch![1];
+
+    const driverClient = new TestClient();
+    const firstVisit = await driverClient.request(invitePath);
+    expect(firstVisit.status).toBe(302);
+    expect(firstVisit.headers.get('location')).toBe(`${invitePath}/identity`);
+
+    const identityPost = await driverClient.request(`${invitePath}/identity`, {
+      method: 'POST',
+      form: { name: 'Alex Sample', driver_code: 'T1001' },
+    });
+    expect(identityPost.status).toBe(302);
+
+    // Verify personalized PDFs contain confirmed Name, Driver ID, and Toronto date
+    const todayText = effectiveDateToronto();
+    const genPdfRes = await driverClient.request(`${invitePath}/contracts/1`);
+    expect(genPdfRes.status).toBe(200);
+    const genPdfText = await extractFirstPageLayoutText(new Uint8Array(await genPdfRes.arrayBuffer()));
+    expect(genPdfText).toContain('Alex Sample');
+    expect(genPdfText).toContain('T1001');
+    expect(genPdfText).toContain(todayText);
+
+    const rentPdfRes = await driverClient.request(`${invitePath}/contracts/2`);
+    expect(rentPdfRes.status).toBe(200);
+    const rentPdfBytesOut = new Uint8Array(await rentPdfRes.arrayBuffer());
+    const rentPdfLoaded = await PDFDocument.load(rentPdfBytesOut);
+    expect(rentPdfLoaded.getPageCount()).toBe(1);
+    const rentPdfText = await extractFirstPageLayoutText(rentPdfBytesOut);
+    expect(rentPdfText).toContain('Alex Sample');
+    expect(rentPdfText).toContain('$60');
+    expect(rentPdfText).toContain('$75');
+    expect(rentPdfText).toContain('$90');
+
+    // Validation failure checks preserve inline form (400)
+    const buildOnboardForm = (overrides: Record<string, string | null> = {}) => {
+      const fd = new FormData();
+      const base: Record<string, string> = {
+        name: 'Alex Sample',
+        driver_code: 'T1001',
+        street: '123 Sample St',
+        city: 'Ottawa',
+        province: 'ON',
+        postal: 'K1A 0B1',
+        phone: '6135550101',
+        email: 'alex@example.test',
+        sin: '123456789',
+        vehicle_choice: 'rental',
+        work_declaration: 'accepted',
+        signature_name: 'Alex Sample',
+        signature_consent: 'accepted',
+        contract_1: 'reviewed',
+        contract_2: 'reviewed',
+      };
+      for (const [k, v] of Object.entries(base)) {
+        if (overrides[k] === null) continue;
+        fd.set(k, overrides[k] ?? v);
+      }
+      fd.set('front', new File([TINY_PNG], 'front.png', { type: 'image/png' }));
+      fd.set('back', new File([TINY_PNG], 'back.png', { type: 'image/png' }));
+      return fd;
+    };
+
+    const missingContractBox = await driverClient.request(invitePath, {
+      method: 'POST',
+      multipart: buildOnboardForm({ contract_1: null }),
+    });
+    expect(missingContractBox.status).toBe(400);
+    expect(await missingContractBox.text()).toContain('Tick the review checkbox');
+
+    const badSigName = await driverClient.request(invitePath, {
+      method: 'POST',
+      multipart: buildOnboardForm({ signature_name: 'Wrong Name' }),
+    });
+    expect(badSigName.status).toBe(400);
+    expect(await badSigName.text()).toContain('Electronic signature name must match');
+
+    // Valid rental submission (with extra whitespace in signature_name normalized)
+    const validSubmit = await driverClient.request(invitePath, {
+      method: 'POST',
+      multipart: buildOnboardForm({ signature_name: 'Alex   Sample' }),
+    });
+    expect(validSubmit.status).toBe(302);
+    expect(validSubmit.headers.get('location')).toBe('/submitted');
+
+    // Reusing invite fails with 410
+    expect((await driverClient.request(invitePath)).status).toBe(410);
+
+    // Live pending count API & approval
+    const countBefore = await admin.request('/api/onboarding-count');
+    expect(await countBefore.json()).toMatchObject({ count: 1 });
+
+    // SIN must never leak in HTML listings
+    const driversHtmlBefore = await (await admin.request('/drivers')).text();
+    expect(driversHtmlBefore).not.toContain('123456789');
+
+    expect((await admin.request('/drivers/1/approve', { method: 'POST' })).status).toBe(302);
+    const countAfter = await admin.request('/api/onboarding-count');
+    expect(await countAfter.json()).toMatchObject({ count: 0 });
+
+    // Set driver 1 Active for dispatch
+    await admin.request('/drivers/1/quick', {
+      method: 'POST',
+      form: { status: 'Active', insurance: 'Added' },
+    });
+
+    const driversHtmlAfter = await (await admin.request('/drivers')).text();
+    expect(driversHtmlAfter).toContain('Contract Yes');
+    expect(driversHtmlAfter).toContain('Signed Documents (2)');
+    expect(driversHtmlAfter).toContain('SIN: <strong>received and encrypted</strong>');
+    expect(driversHtmlAfter).not.toContain('123456789');
+
+    // Signed PDF download includes signer name in Content-Disposition & passes integrity check
+    const signedPdfRes = await admin.request('/drivers/1/contracts/1/pdf');
+    expect(signedPdfRes.status).toBe(200);
+    expect(signedPdfRes.headers.get('content-disposition')).toContain('Flyvan%20-%20Alex%20Sample%20-%20Signed%20Contract');
+
+    // Admin SIN reveal requires password & logs to audit_logs
+    expect((await sup.request('/drivers/1/sin')).status).toBe(403);
+    const sinRevealRes = await admin.request('/drivers/1/sin', {
+      method: 'POST',
+      form: { password: 'StrongAdminPassword123!' },
+    });
+    expect(sinRevealRes.status).toBe(200);
+    expect(await sinRevealRes.text()).toContain('123456789');
+
+    // 7. Own-van onboarding path (driver 2, Pembroke) -> only 1 signature stored
+    const inv2Res = await admin.request('/drivers/2/invite', {
+      method: 'POST',
+      form: { contract_1: 'yes' },
+    });
+    const inv2Path = (await inv2Res.text()).match(/http:\/\/example\.com(\/onboard\/[A-Za-z0-9_-]{32,64})/)![1];
+    await driverClient.request(`${inv2Path}/identity`, {
+      method: 'POST',
+      form: { name: 'Taylor Grant', driver_code: 'T2002' },
+    });
+
+    const ownFd = new FormData();
+    for (const [k, v] of Object.entries({
+      name: 'Taylor Grant',
+      driver_code: 'T2002',
+      street: '456 Pine Rd',
+      city: 'Pembroke',
+      province: 'ON',
+      postal: 'K8A 1A1',
+      phone: '6135550102',
+      email: 'taylor@example.test',
+      vehicle_choice: 'own',
+      van_make: 'Ford',
+      van_model: 'Transit',
+      van_year: '2024',
+      plate: 'DEMO123',
+      work_declaration: 'accepted',
+      signature_name: 'Taylor Grant',
+      signature_consent: 'accepted',
+      contract_1: 'reviewed',
+      contract_2: 'reviewed',
+    })) {
+      ownFd.set(k, v);
+    }
+    ownFd.set('registration', new File([TINY_PNG], 'reg.png', { type: 'image/png' }));
+    expect((await driverClient.request(inv2Path, { method: 'POST', multipart: ownFd })).status).toBe(302);
+    expect((await admin.request('/drivers/2/approve', { method: 'POST' })).status).toBe(302);
+
+    const drv2Html = await (await admin.request('/drivers?station=Pembroke')).text();
+    expect(drv2Html).toContain('Signed Documents (1)');
+    expect(drv2Html).toContain('DEMO123');
+
+    // 8. Fleet van + Sunday mileage chronological check + oil change
+    const fleetFd = new FormData();
+    fleetFd.set('name', 'Ottawa Van 1');
+    fleetFd.set('station', 'Ottawa');
+    fleetFd.set('ownership', 'Company');
+    fleetFd.set('vehicle_type', 'Cargo');
+    fleetFd.set('year', '2025');
+    fleetFd.set('make', 'Mercedes');
+    fleetFd.set('model', 'Sprinter');
+    fleetFd.set('plate', 'FLY001');
+    fleetFd.set('oil_change_km', '10000');
+    fleetFd.set('registration', new File([TINY_PNG], 'van-reg.png', { type: 'image/png' }));
+    expect((await admin.request('/fleet', { method: 'POST', multipart: fleetFd })).status).toBe(302);
+
+    // Find a past Sunday
+    const today = dayNow();
+    const pastSunday = offsetDay(today, -((weekdayIndex(today) + 1) % 7 || 7));
+    expect((await admin.request('/fleet/1/mileage', { method: 'POST', form: { day: pastSunday, odometer: '16500' } })).status).toBe(302);
+    const fleetHtml = await (await admin.request('/fleet')).text();
+    expect(fleetHtml).toContain('Oil change due');
+
+    // 9. Dispatch gate + assignment + split + review invalidation
+    await admin.request('/drivers', {
+      method: 'POST',
+      form: { name: 'Helper Driver', driver_code: 'T1009', station: 'Ottawa', status: 'Active' },
+    });
+
+    const weekMon = weekStart(today);
+    const yesterday = offsetDay(weekMon, -1);
+
+    // Assigning on weekMon without confirming yesterday must be rejected (redirects with error)
+    const lockedAssign = await admin.request('/dispatch', {
+      method: 'POST',
+      form: {
+        day: weekMon,
+        station: 'Ottawa',
+        route: 'OTTA1220',
+        wave: 'Wave 1',
+        parcels: '100',
+        duration: '6:00 hrs',
+        driver_id: '1',
+        van_id: '1',
+      },
+    });
+    expect(decodeURIComponent(lockedAssign.headers.get('location') ?? '')).toContain('Confirm the previous');
+
+    // Confirm yesterday, then assign weekMon
+    await admin.request('/dispatch/confirm', {
+      method: 'POST',
+      form: { day: yesterday, station: 'Ottawa', supervisor_name: 'Owner Admin', confirmed: 'yes' },
+    });
+
+    const assignedRes = await admin.request('/dispatch', {
+      method: 'POST',
+      form: {
+        day: weekMon,
+        station: 'Ottawa',
+        route: 'OTTA1220',
+        wave: 'Wave 1',
+        parcels: '100',
+        duration: '6:00 hrs',
+        driver_id: '1',
+        van_id: '1',
+      },
+    });
+    expect(decodeURIComponent(assignedRes.headers.get('location') ?? '')).toContain('Saved route OTTA1220');
+
+    // Over-transfer split rejected; valid split accepted
+    const overSplit = await admin.request('/dispatch/event', {
+      method: 'POST',
+      form: {
+        day: weekMon,
+        station: 'Ottawa',
+        route: 'OTTA1220',
+        kind: 'Split',
+        recipient_id: '3',
+        recipient_van_id: 'own',
+        parcels: '150',
+        details: 'Too many',
+      },
+    });
+    expect(decodeURIComponent(overSplit.headers.get('location') ?? '')).toContain('between 1 and the planned');
+
+    const okSplit = await admin.request('/dispatch/event', {
+      method: 'POST',
+      form: {
+        day: weekMon,
+        station: 'Ottawa',
+        route: 'OTTA1220',
+        kind: 'Split',
+        recipient_id: '3',
+        recipient_van_id: 'own',
+        parcels: '25',
+        details: 'Afternoon handoff',
+      },
+    });
+    expect(decodeURIComponent(okSplit.headers.get('location') ?? '')).toContain('Split recorded');
+
+    // 10. Intelcom PDF import, C-prefix matching, outside-week flag, WSIB math, Ready to pay & CSV export
+    const intelcomPdf = await createSyntheticIntelcomPdf({
+      driverCode: 'CT1001', // Leading C equivalence -> matches T1001!
+      stationCode: 'OTTA',
+      weekMonday: weekMon,
+      reference: 'WK-TEST-001',
+      parcels: 640,
+      totalDollars: '2,000.00',
+      extraTxDate: offsetDay(weekMon, -2),
+    });
+
+    const invUpload = new FormData();
+    invUpload.set('invoice', new File([intelcomPdf], 'intelcom-t1001.pdf', { type: 'application/pdf' }));
+    const importRes = await admin.request('/invoices/import', { method: 'POST', multipart: invUpload });
+    expect(importRes.status).toBe(200);
+    const importHtml = await importRes.text();
+    expect(importHtml).toContain('Alex Sample (CT1001)');
+    expect(importHtml).toContain('Imported &amp; archived');
+    expect(importHtml).toContain('outside-week date flagged');
+
+    // Verify 1 Cargo van day suggested from dispatch, Intelcom $2000, 15% comm = $300, Cargo = $75 => pre-WSIB $1625 => WSIB $32.50 => Net $1592.50
+    const invPageHtml = await (await admin.request(`/invoices?week=${weekMon}&driver=1`)).text();
+    expect(invPageHtml).toContain('$1592.50');
+
+    // Mark Ready to pay (with negative balance rejected first)
+    const negRes = await admin.request('/invoices', {
+      method: 'POST',
+      form: {
+        driver_id: '1',
+        week_start: weekMon,
+        source_driver_code: 'CT1001',
+        intelcom_dollars: '10.00',
+        commission_percent: '15.00',
+        parcel_count: '640',
+        mini_days: '0',
+        cargo_days: '1',
+        electric_days: '0',
+        mini_rate: '60.00',
+        cargo_rate: '75.00',
+        electric_rate: '90.00',
+        other_deductions: '0.00',
+        additions: '0.00',
+        source_reference: 'WK-TEST-001',
+        notes: 'Checked',
+        review_status: 'yes',
+      },
+    });
+    expect(negRes.headers.get('location')).toContain('negative');
+
+    // Mark valid invoice Ready to pay
+    const readyRes = await admin.request('/invoices', {
+      method: 'POST',
+      form: {
+        driver_id: '1',
+        week_start: weekMon,
+        source_driver_code: 'CT1001',
+        intelcom_dollars: '2000.00',
+        commission_percent: '15.00',
+        parcel_count: '640',
+        mini_days: '0',
+        cargo_days: '1',
+        electric_days: '0',
+        mini_rate: '60.00',
+        cargo_rate: '75.00',
+        electric_rate: '90.00',
+        other_deductions: '0.00',
+        additions: '0.00',
+        source_reference: 'WK-TEST-001',
+        notes: 'CT1001 matches T1001',
+        review_status: 'yes',
+      },
+    });
+    expect(decodeURIComponent(readyRes.headers.get('location') ?? '')).toContain('Weekly calculation saved');
+
+    // Download generated Flyvan PDF & source Intelcom PDF archived in R2
+    const flyvanInvPdf = await admin.request('/invoices/1.pdf');
+    expect(flyvanInvPdf.status).toBe(200);
+    expect(flyvanInvPdf.headers.get('content-type')).toBe('application/pdf');
+
+    const srcPdfRes = await admin.request('/invoices/1/source.pdf');
+    expect(srcPdfRes.status).toBe(200);
+
+    // Payments CSV includes ready row with exact totals
+    const csvRes = await admin.request(`/payments.csv?week=${weekMon}`);
+    expect(csvRes.status).toBe(200);
+    const csvText = await csvRes.text();
+    expect(csvText).toContain('"Alex Sample","T1001","2000.00","300.00","75.00","0.00","0.00","32.50","1592.50"');
+
+    // Admin disables supervisor -> active supervisor session is immediately revoked
+    await admin.request('/users/2/update', {
+      method: 'POST',
+      form: {
+        full_name: 'Pembroke Lead',
+        role: 'supervisor',
+        station: 'Pembroke',
+        active: '0',
+      },
+    });
+    expect((await sup.request('/')).status).toBe(302);
+
+    // Verify audit log recorded SIN reveal & invoice approval
+    const auditHtml = await (await admin.request('/audit')).text();
+    expect(auditHtml).toContain('sin_revealed');
+    expect(auditHtml).toContain('invoice_marked_ready');
+
+    // Sanity check AI binding exists in environment
+    expect(env.AI).toBeDefined();
+  });
+});

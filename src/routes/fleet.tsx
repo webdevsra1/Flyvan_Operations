@@ -1,0 +1,586 @@
+import { Hono } from 'hono';
+import {
+  REPAIR_TYPES,
+  STATIONS,
+  VEHICLE_TYPES,
+  dayNow,
+  offsetDay,
+  validDay,
+  weekStart,
+  weekdayIndex,
+  type Station,
+  type VehicleType,
+} from '../lib/constants';
+import { sealToR2, unsealFromR2 } from '../lib/crypto';
+import { readValidatedPhoto, validYearForVehicle, type ParsedPhoto } from '../lib/validation';
+import { getClientIp, stationAllowed, type AppContext, type AppVariables } from '../services/auth';
+import { recordAudit } from '../services/audit';
+import { Layout } from '../views/layout';
+import { Alert, Badge, Card, DataTable, Field, PrimaryButton } from '../views/ui';
+
+export const fleetRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
+
+interface FleetRow {
+  id: number;
+  name: string;
+  station: Station;
+  ownership: 'Company' | 'Rental';
+  vehicle_type: VehicleType;
+  make: string;
+  model: string;
+  year: number;
+  plate: string;
+  oil_change_km: number | null;
+  registration_format: string | null;
+  registration_r2_key: string | null;
+}
+
+interface MileageRow {
+  day: string;
+  odometer: number;
+}
+
+interface RepairRow {
+  day: string;
+  kind: string;
+  odometer: number;
+  notes: string;
+}
+
+interface OwnedVanRow {
+  driver_id: number;
+  name: string;
+  station: Station;
+  make: string | null;
+  model: string | null;
+  year: number | null;
+  plate: string | null;
+}
+
+fleetRoutes.get('/fleet', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const today = dayNow();
+  const defaultSunday = weekdayIndex(today) === 6 ? today : offsetDay(weekStart(today), -1);
+
+  const vans = user.isAdmin
+    ? (await c.env.DB.prepare('SELECT * FROM fleet ORDER BY station, name').all<FleetRow>()).results
+    : (
+        await c.env.DB.prepare('SELECT * FROM fleet WHERE station = ? ORDER BY name')
+          .bind(user.station)
+          .all<FleetRow>()
+      ).results;
+
+  const ownedVans = user.isAdmin
+    ? (
+        await c.env.DB.prepare(
+          `SELECT d.id AS driver_id, d.name, d.station, dv.make, dv.model, dv.year, dv.plate
+           FROM driver_vehicles dv
+           JOIN drivers d ON d.id = dv.driver_id
+           WHERE dv.stage = 'approved' AND dv.choice = 'own'
+           ORDER BY d.station, d.name`,
+        ).all<OwnedVanRow>()
+      ).results
+    : (
+        await c.env.DB.prepare(
+          `SELECT d.id AS driver_id, d.name, d.station, dv.make, dv.model, dv.year, dv.plate
+           FROM driver_vehicles dv
+           JOIN drivers d ON d.id = dv.driver_id
+           WHERE dv.stage = 'approved' AND dv.choice = 'own' AND d.station = ?
+           ORDER BY d.name`,
+        )
+          .bind(user.station)
+          .all<OwnedVanRow>()
+      ).results;
+
+  const vanDetails = await Promise.all(
+    vans.map(async (v) => {
+      const [mileageRes, repairsRes] = await Promise.all([
+        c.env.DB.prepare('SELECT day, odometer FROM fleet_mileage WHERE van_id = ? ORDER BY day DESC LIMIT 12')
+          .bind(v.id)
+          .all<MileageRow>(),
+        c.env.DB.prepare('SELECT day, kind, odometer, notes FROM fleet_repairs WHERE van_id = ? ORDER BY day DESC, id DESC LIMIT 12')
+          .bind(v.id)
+          .all<RepairRow>(),
+      ]);
+      const latestMileage = mileageRes.results[0] ?? null;
+      const lastOil = repairsRes.results.find((r) => r.kind === 'Oil change') ?? null;
+      const baseline = lastOil?.odometer ?? v.oil_change_km;
+      const distance =
+        latestMileage && baseline !== null && baseline !== undefined ? latestMileage.odometer - baseline : null;
+      const missingSunday =
+        v.ownership === 'Company' && weekdayIndex(today) === 6 && !mileageRes.results.some((m) => m.day === today);
+
+      return {
+        van: v,
+        mileage: mileageRes.results,
+        repairs: repairsRes.results,
+        latestMileage,
+        distance,
+        missingSunday,
+      };
+    }),
+  );
+
+  const error = c.req.query('error');
+  const success = c.req.query('success');
+
+  return c.html(
+    <Layout
+      title="Fleet Management"
+      subtitle="Manage Company and Rental vans, Sunday odometer readings, oil-change thresholds, and repair logs."
+      user={user}
+      activePath="/fleet"
+      pendingCount={c.get('pendingCount')}
+      sundayMissingVans={c.get('sundayMissingVans')}
+    >
+      {error && <Alert message={error} tone="error" />}
+      {success && <Alert message={success} tone="success" />}
+
+      <Card title="Add Company or Rental Van">
+        <form method="post" action="/fleet" enctype="multipart/form-data" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <Field label="Van Name" required>
+            <input name="name" type="text" required maxlength={120} placeholder="e.g. Ottawa Van 1" />
+          </Field>
+          <Field label="Station" required>
+            <select name="station">
+              {(user.isAdmin ? STATIONS : [user.station!]).map((s) => (
+                <option value={s}>{s}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Ownership" required>
+            <select name="ownership">
+              <option value="Company">Company</option>
+              <option value="Rental">Rental</option>
+            </select>
+          </Field>
+          <Field label="Vehicle Type" required>
+            <select name="vehicle_type">
+              {VEHICLE_TYPES.map((vt) => (
+                <option value={vt}>{vt}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Year" required>
+            <input name="year" type="number" min={1900} max={2100} required />
+          </Field>
+          <Field label="Make" required>
+            <input name="make" type="text" required maxlength={60} />
+          </Field>
+          <Field label="Model" required>
+            <input name="model" type="text" required maxlength={60} />
+          </Field>
+          <Field label="Plate" required>
+            <input name="plate" type="text" required maxlength={15} autocapitalize="characters" />
+          </Field>
+          <Field label="Last Oil Change (km)" hint="Company vans only">
+            <input name="oil_change_km" type="number" min={0} max={9999999} />
+          </Field>
+          <Field label="Registration Photo" required>
+            <input name="registration" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" required class="text-xs" />
+          </Field>
+          <div class="lg:col-span-5">
+            <PrimaryButton label="Add Fleet Van" />
+          </div>
+        </form>
+      </Card>
+
+      <div class="space-y-4">
+        {vanDetails.map(({ van: v, mileage, repairs, latestMileage, distance, missingSunday }) => (
+          <section id={`van-${v.id}`} class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="text-lg font-bold text-slate-900">{v.name}</h3>
+                  <Badge text={v.station} tone="purple" />
+                  <Badge text={v.ownership} tone={v.ownership === 'Company' ? 'blue' : 'slate'} />
+                  <Badge text={v.vehicle_type} tone="slate" />
+                </div>
+                <p class="mt-1 text-sm text-slate-600">
+                  {v.year} {v.make} {v.model} · Plate <span class="font-mono font-semibold">{v.plate}</span>
+                </p>
+              </div>
+              {v.registration_r2_key && (
+                <a
+                  href={`/fleet/${v.id}/registration`}
+                  class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Download Registration
+                </a>
+              )}
+            </div>
+
+            {v.ownership === 'Company' && (
+              <div class="mt-3 flex flex-wrap items-center gap-3">
+                {missingSunday && (
+                  <Badge text="Sunday mileage missing today" tone="amber" />
+                )}
+                {distance === null ? (
+                  <Badge text="Set last oil-change km to enable 6,000 km warning" tone="amber" />
+                ) : distance >= 6000 ? (
+                  <Badge text={`Oil change due · ${distance.toLocaleString('en-CA')} km since last change`} tone="red" />
+                ) : (
+                  <Badge text={`${Math.max(0, 6000 - distance).toLocaleString('en-CA')} km until oil change`} tone="green" />
+                )}
+                {latestMileage && (
+                  <span class="text-xs text-slate-600">
+                    Last Sunday reading: <strong>{latestMileage.day}</strong> ({latestMileage.odometer.toLocaleString('en-CA')} km)
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div class="mt-4 space-y-2 border-t border-slate-100 pt-3 text-sm">
+              {v.ownership === 'Company' && (
+                <details class="rounded-lg border border-slate-200 p-3">
+                  <summary class="cursor-pointer font-semibold text-slate-900">Enter Sunday Mileage</summary>
+                  <form method="post" action={`/fleet/${v.id}/mileage`} class="mt-3 flex flex-wrap items-end gap-3">
+                    <Field label="Sunday Date" required>
+                      <input name="day" type="date" required value={defaultSunday} />
+                    </Field>
+                    <Field label="Odometer (km)" required>
+                      <input name="odometer" type="number" min={0} max={9999999} required />
+                    </Field>
+                    <PrimaryButton label="Save Mileage" />
+                  </form>
+                </details>
+              )}
+
+              <details class="rounded-lg border border-slate-200 p-3">
+                <summary class="cursor-pointer font-semibold text-slate-900">Log Repair or Service</summary>
+                <form method="post" action={`/fleet/${v.id}/repair`} class="mt-3 grid gap-3 sm:grid-cols-4">
+                  <Field label="Date" required>
+                    <input name="day" type="date" required value={today} />
+                  </Field>
+                  <Field label="Service / Repair Type" required>
+                    <select name="kind">
+                      {REPAIR_TYPES.map((rt) => (
+                        <option value={rt}>{rt}</option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Odometer (km)" required>
+                    <input name="odometer" type="number" min={0} max={9999999} required />
+                  </Field>
+                  <Field label="Notes" className="sm:col-span-4">
+                    <textarea name="notes" rows={2} maxlength={500} />
+                  </Field>
+                  <div>
+                    <PrimaryButton label="Save Repair" />
+                  </div>
+                </form>
+              </details>
+
+              <details class="rounded-lg border border-slate-200 p-3">
+                <summary class="cursor-pointer font-semibold text-slate-900">Edit Vehicle Details</summary>
+                <form method="post" action={`/fleet/${v.id}`} enctype="multipart/form-data" class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                  <Field label="Van Name" required>
+                    <input name="name" type="text" required maxlength={120} value={v.name} />
+                  </Field>
+                  <Field label="Station" required>
+                    <select name="station">
+                      {(user.isAdmin ? STATIONS : [user.station!]).map((s) => (
+                        <option value={s} selected={v.station === s}>{s}</option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Ownership" required>
+                    <select name="ownership">
+                      <option value="Company" selected={v.ownership === 'Company'}>Company</option>
+                      <option value="Rental" selected={v.ownership === 'Rental'}>Rental</option>
+                    </select>
+                  </Field>
+                  <Field label="Vehicle Type" required>
+                    <select name="vehicle_type">
+                      {VEHICLE_TYPES.map((vt) => (
+                        <option value={vt} selected={v.vehicle_type === vt}>{vt}</option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Year" required>
+                    <input name="year" type="number" min={1900} max={2100} required value={String(v.year)} />
+                  </Field>
+                  <Field label="Make" required>
+                    <input name="make" type="text" required maxlength={60} value={v.make} />
+                  </Field>
+                  <Field label="Model" required>
+                    <input name="model" type="text" required maxlength={60} value={v.model} />
+                  </Field>
+                  <Field label="Plate" required>
+                    <input name="plate" type="text" required maxlength={15} value={v.plate} />
+                  </Field>
+                  <Field label="Last Oil Change (km)">
+                    <input name="oil_change_km" type="number" min={0} max={9999999} value={v.oil_change_km !== null ? String(v.oil_change_km) : ''} />
+                  </Field>
+                  <Field label="Replace Registration Photo">
+                    <input name="registration" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" class="text-xs" />
+                  </Field>
+                  <div class="lg:col-span-5">
+                    <PrimaryButton label="Save Changes" />
+                  </div>
+                </form>
+              </details>
+
+              {mileage.length > 0 && (
+                <details class="rounded-lg border border-slate-200 p-3">
+                  <summary class="cursor-pointer font-semibold text-slate-900">Recent Sunday Mileage ({mileage.length})</summary>
+                  <div class="mt-3">
+                    <DataTable
+                      headers={['Sunday', 'Odometer (km)']}
+                      rows={mileage.map((m) => [m.day, m.odometer.toLocaleString('en-CA')])}
+                    />
+                  </div>
+                </details>
+              )}
+
+              {repairs.length > 0 && (
+                <details class="rounded-lg border border-slate-200 p-3">
+                  <summary class="cursor-pointer font-semibold text-slate-900">Service &amp; Repairs ({repairs.length})</summary>
+                  <div class="mt-3">
+                    <DataTable
+                      headers={['Date', 'Work', 'Odometer (km)', 'Notes']}
+                      rows={repairs.map((r) => [r.day, r.kind, r.odometer.toLocaleString('en-CA'), r.notes || '—'])}
+                    />
+                  </div>
+                </details>
+              )}
+            </div>
+          </section>
+        ))}
+      </div>
+
+      <Card
+        title={`Driver-Owned Vans (${ownedVans.length})`}
+        subtitle="Approved from driver onboarding records. Sunday mileage is only tracked for Company vans."
+      >
+        {ownedVans.length === 0 ? (
+          <p class="text-sm text-slate-500">No approved driver-owned vans yet.</p>
+        ) : (
+          <DataTable
+            headers={['Driver', 'Station', 'Vehicle', 'Plate', 'Registration']}
+            rows={ownedVans.map((d) => [
+              d.name,
+              d.station,
+              [d.year, d.make, d.model].filter(Boolean).join(' '),
+              d.plate || '—',
+              <a href={`/drivers/${d.driver_id}/registration/approved`} class="text-xs font-semibold text-brand-700 hover:underline">
+                Download Photo
+              </a>,
+            ])}
+          />
+        )}
+      </Card>
+    </Layout>,
+  );
+});
+
+async function handleSaveFleet(c: AppContext, id: number | null) {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const existing = id
+    ? await c.env.DB.prepare('SELECT * FROM fleet WHERE id = ?').bind(id).first<FleetRow>()
+    : null;
+  if (id && !existing) return c.text('Van unavailable.', 404);
+  if (existing && !stationAllowed(user, existing.station)) return c.text('Access restricted to your station.', 403);
+
+  const formData = await c.req.formData();
+  const str = (k: string) => String(formData.get(k) ?? '').trim();
+
+  const name = str('name');
+  const station = str('station') as Station;
+  const ownership = str('ownership') as 'Company' | 'Rental';
+  const vehicleType = str('vehicle_type') as VehicleType;
+  const make = str('make');
+  const model = str('model');
+  const yearVal = validYearForVehicle(str('year'));
+  const plate = str('plate').toUpperCase();
+  const oilText = str('oil_change_km');
+
+  if (
+    !name ||
+    name.length > 120 ||
+    !STATIONS.includes(station) ||
+    !stationAllowed(user, station) ||
+    !['Company', 'Rental'].includes(ownership) ||
+    !VEHICLE_TYPES.includes(vehicleType) ||
+    !make ||
+    make.length > 60 ||
+    !model ||
+    model.length > 60 ||
+    yearVal === null ||
+    !plate ||
+    plate.length > 15 ||
+    (oilText && !/^\d{1,7}$/.test(oilText))
+  ) {
+    return c.redirect('/fleet?error=' + encodeURIComponent('Check the van name, station, type, ownership, make, model, year, and plate.'));
+  }
+
+  let photo: ParsedPhoto | null = null;
+  try {
+    photo = await readValidatedPhoto(formData.get('registration'));
+  } catch (err) {
+    return c.redirect('/fleet?error=' + encodeURIComponent(err instanceof Error ? err.message : 'Invalid registration photo.'));
+  }
+
+  if (!photo && !existing?.registration_r2_key) {
+    return c.redirect('/fleet?error=' + encodeURIComponent('Upload the van registration photo.'));
+  }
+
+  if (existing?.ownership === 'Company' && ownership !== 'Company') {
+    const hasMileage = await c.env.DB.prepare('SELECT 1 FROM fleet_mileage WHERE van_id = ? LIMIT 1').bind(id).first();
+    if (hasMileage) {
+      return c.redirect('/fleet?error=' + encodeURIComponent('Keep this van as Company while it has mileage records.'));
+    }
+  }
+
+  const oilKm = ownership === 'Company' && oilText ? Number(oilText) : null;
+  let vanId = id;
+
+  if (existing && vanId) {
+    await c.env.DB.prepare(
+      'UPDATE fleet SET name = ?, station = ?, ownership = ?, vehicle_type = ?, make = ?, model = ?, year = ?, plate = ?, oil_change_km = ? WHERE id = ?',
+    )
+      .bind(name, station, ownership, vehicleType, make, model, yearVal, plate, oilKm, vanId)
+      .run();
+  } else {
+    const res = await c.env.DB.prepare(
+      'INSERT INTO fleet (name, station, ownership, vehicle_type, make, model, year, plate, oil_change_km, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    )
+      .bind(name, station, ownership, vehicleType, make, model, yearVal, plate, oilKm, new Date().toISOString())
+      .run();
+    vanId = Number(res.meta.last_row_id);
+  }
+
+  if (photo && vanId) {
+    const r2Key = `fleet/${vanId}/registration-${Date.now()}.${photo.format}`;
+    await sealToR2(c.env.FILES, r2Key, photo.bytes, `fleet/${vanId}/registration`, c.env.DATA_KEY);
+    if (existing?.registration_r2_key) {
+      await c.env.FILES.delete(existing.registration_r2_key).catch(() => {});
+    }
+    await c.env.DB.prepare('UPDATE fleet SET registration_format = ?, registration_r2_key = ? WHERE id = ?')
+      .bind(photo.format, r2Key, vanId)
+      .run();
+  }
+
+  await recordAudit({
+    db: c.env.DB,
+    actorUserId: user.id,
+    actorUsername: user.username,
+    action: existing ? 'fleet_updated' : 'fleet_created',
+    targetType: 'fleet',
+    targetId: vanId!,
+    station,
+    details: { name, plate, ownership, vehicleType },
+    ip: getClientIp(c),
+    dataKey: c.env.DATA_KEY,
+  });
+
+  return c.redirect(`/fleet?success=${encodeURIComponent(existing ? 'Van updated.' : 'Van added.')}#van-${vanId}`);
+}
+
+fleetRoutes.post('/fleet', (c) => handleSaveFleet(c, null));
+fleetRoutes.post('/fleet/:id', (c) => handleSaveFleet(c, Number(c.req.param('id'))));
+
+fleetRoutes.post('/fleet/:id/mileage', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const id = Number(c.req.param('id'));
+  const van = await c.env.DB.prepare("SELECT * FROM fleet WHERE id = ? AND ownership = 'Company'")
+    .bind(id)
+    .first<FleetRow>();
+  if (!van) return c.redirect('/fleet?error=' + encodeURIComponent('Company van not found.'));
+  if (!stationAllowed(user, van.station)) return c.text('Access restricted to your station.', 403);
+
+  const body = await c.req.parseBody();
+  const day = String(body.day ?? '');
+  const odoStr = String(body.odometer ?? '');
+  const km = Number(odoStr);
+
+  if (!validDay(day) || weekdayIndex(day) !== 6 || day > dayNow() || !/^\d{1,7}$/.test(odoStr)) {
+    return c.redirect(`/fleet?error=${encodeURIComponent('Enter a valid Sunday date (not in the future) and odometer reading.')}#van-${id}`);
+  }
+
+  const [before, after] = await Promise.all([
+    c.env.DB.prepare('SELECT odometer FROM fleet_mileage WHERE van_id = ? AND day < ? ORDER BY day DESC LIMIT 1')
+      .bind(id, day)
+      .first<{ odometer: number }>(),
+    c.env.DB.prepare('SELECT odometer FROM fleet_mileage WHERE van_id = ? AND day > ? ORDER BY day ASC LIMIT 1')
+      .bind(id, day)
+      .first<{ odometer: number }>(),
+  ]);
+
+  if ((before && km < before.odometer) || (after && km > after.odometer)) {
+    return c.redirect(`/fleet?error=${encodeURIComponent('Odometer readings must increase in chronological date order.')}#van-${id}`);
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO fleet_mileage (van_id, day, odometer, recorded_at, recorded_by)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(van_id, day) DO UPDATE SET odometer = excluded.odometer, recorded_at = excluded.recorded_at, recorded_by = excluded.recorded_by`,
+  )
+    .bind(id, day, km, new Date().toISOString(), user.id)
+    .run();
+
+  return c.redirect(`/fleet?success=${encodeURIComponent('Sunday mileage recorded.')}#van-${id}`);
+});
+
+fleetRoutes.post('/fleet/:id/repair', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const id = Number(c.req.param('id'));
+  const van = await c.env.DB.prepare('SELECT * FROM fleet WHERE id = ?').bind(id).first<FleetRow>();
+  if (!van) return c.redirect('/fleet?error=' + encodeURIComponent('Van not found.'));
+  if (!stationAllowed(user, van.station)) return c.text('Access restricted to your station.', 403);
+
+  const body = await c.req.parseBody();
+  const day = String(body.day ?? '');
+  const kind = String(body.kind ?? '');
+  const odoStr = String(body.odometer ?? '');
+  const notes = String(body.notes ?? '').trim();
+
+  if (
+    !validDay(day) ||
+    day > dayNow() ||
+    !REPAIR_TYPES.includes(kind as (typeof REPAIR_TYPES)[number]) ||
+    !/^\d{1,7}$/.test(odoStr) ||
+    notes.length > 500
+  ) {
+    return c.redirect(`/fleet?error=${encodeURIComponent('Check repair date, type, odometer, and notes.')}#van-${id}`);
+  }
+
+  await c.env.DB.prepare(
+    'INSERT INTO fleet_repairs (van_id, day, kind, odometer, notes, recorded_at, recorded_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  )
+    .bind(id, day, kind, Number(odoStr), notes, new Date().toISOString(), user.id)
+    .run();
+
+  return c.redirect(`/fleet?success=${encodeURIComponent(`${kind} logged.`) }#van-${id}`);
+});
+
+fleetRoutes.get('/fleet/:id/registration', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const id = Number(c.req.param('id'));
+  const van = await c.env.DB.prepare('SELECT station, registration_format, registration_r2_key FROM fleet WHERE id = ?')
+    .bind(id)
+    .first<{ station: Station; registration_format: string | null; registration_r2_key: string | null }>();
+  if (!van || !stationAllowed(user, van.station)) return c.text('Access restricted to your station.', 403);
+  if (!van.registration_r2_key || !van.registration_format) return c.text('Registration photo unavailable.', 404);
+
+  const bytes = await unsealFromR2(c.env.FILES, van.registration_r2_key, `fleet/${id}/registration`, c.env.DATA_KEY);
+  if (!bytes) return c.text('Stored registration unavailable.', 404);
+
+  return new Response(bytes, {
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': `attachment; filename="registration.${van.registration_format}"`,
+      'Content-Length': String(bytes.byteLength),
+    },
+  });
+});

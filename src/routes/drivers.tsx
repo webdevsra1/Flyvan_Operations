@@ -1,0 +1,1499 @@
+import { Hono } from 'hono';
+import {
+  CONTRACT_OUTCOMES,
+  DRIVER_STATUSES,
+  INSURANCE_CHOICES,
+  INVITE_TTL_MS,
+  STATIONS,
+  formatTorontoTimestamp,
+  type Station,
+} from '../lib/constants';
+import { randomToken, sha256Hex, unsealFromR2, unsealText } from '../lib/crypto';
+import { emailSchema } from '../lib/validation';
+import {
+  checkRateLimit,
+  getClientIp,
+  stationAllowed,
+  verifyUserPassword,
+  type AppVariables,
+  type AuthUser,
+} from '../services/auth';
+import { recordAudit } from '../services/audit';
+import { Layout } from '../views/layout';
+import { Alert, Badge, Card, DataTable, Field, PrimaryButton, SecondaryButton } from '../views/ui';
+
+export const driverRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
+
+interface DriverRow {
+  id: number;
+  name: string;
+  driver_code: string;
+  station: Station;
+  status: string;
+  address: string;
+  phone: string;
+  email: string;
+  contract: string;
+  insurance: string;
+  sin_encrypted: string | null;
+  work_declaration_at: string | null;
+  work_declaration_text: string | null;
+}
+
+interface SubmissionRow {
+  id: number;
+  driver_id: number;
+  invite_token_hash: string;
+  name: string;
+  driver_code: string;
+  address: string;
+  phone: string;
+  email: string;
+  sin_encrypted: string | null;
+  work_declaration_at: string;
+  work_declaration_text: string;
+  submitted_at: string;
+}
+
+interface VehicleRow {
+  driver_id: number;
+  stage: string;
+  choice: 'own' | 'rental';
+  make: string | null;
+  model: string | null;
+  year: number | null;
+  plate: string | null;
+  format: string | null;
+  r2_key: string | null;
+}
+
+interface LicenceRow {
+  driver_id: number;
+  stage: string;
+  side: 'front' | 'back';
+  format: string;
+  r2_key: string;
+}
+
+interface SignatureRow {
+  id: number;
+  driver_id: number;
+  document_id: number;
+  invite_token_hash: string;
+  document_sha256: string;
+  personalized_r2_key: string;
+  signer_name: string;
+  signed_at: string;
+  consent_text: string;
+  title: string;
+}
+
+interface ActiveContractRow {
+  id: number;
+  title: string;
+  kind: 'general' | 'rental';
+}
+
+interface DriverDetailsBundle {
+  submission: SubmissionRow | null;
+  approvedVehicle: VehicleRow | null;
+  pendingVehicle: VehicleRow | null;
+  approvedPhotos: LicenceRow[];
+  pendingPhotos: LicenceRow[];
+  signatures: SignatureRow[];
+}
+
+async function loadDriverBundle(db: D1Database, driverId: number): Promise<DriverDetailsBundle> {
+  const [submission, vehicles, photos, signatures] = await Promise.all([
+    db.prepare('SELECT * FROM submissions WHERE driver_id = ?').bind(driverId).first<SubmissionRow>(),
+    db.prepare('SELECT * FROM driver_vehicles WHERE driver_id = ?').bind(driverId).all<VehicleRow>(),
+    db.prepare('SELECT * FROM licence_photos WHERE driver_id = ? ORDER BY side DESC').bind(driverId).all<LicenceRow>(),
+    db
+      .prepare(
+        `SELECT cs.*, cd.title
+         FROM contract_signatures cs
+         JOIN contract_documents cd ON cd.id = cs.document_id
+         WHERE cs.driver_id = ?
+         ORDER BY cs.signed_at DESC, cs.id DESC`,
+      )
+      .bind(driverId)
+      .all<SignatureRow>(),
+  ]);
+
+  return {
+    submission: submission ?? null,
+    approvedVehicle: vehicles.results.find((v) => v.stage === 'approved') ?? null,
+    pendingVehicle: vehicles.results.find((v) => v.stage === 'pending') ?? null,
+    approvedPhotos: photos.results.filter((p) => p.stage === 'approved'),
+    pendingPhotos: photos.results.filter((p) => p.stage === 'pending'),
+    signatures: signatures.results,
+  };
+}
+
+function computeMissingFields(d: DriverRow, bundle: DriverDetailsBundle): string[] {
+  const missing: string[] = [];
+  if (!d.driver_code) missing.push('Driver ID');
+  if (!d.address) missing.push('Address');
+  if (!d.email) missing.push('Email');
+  if (!d.phone) missing.push('Phone');
+  if (!d.sin_encrypted) missing.push('SIN');
+  if (!d.work_declaration_at) missing.push('Work declaration');
+  if (d.contract !== 'Yes') missing.push('Signed contract');
+  if (d.insurance !== 'Added') missing.push('Insurance');
+  for (const side of ['front', 'back'] as const) {
+    if (!bundle.approvedPhotos.some((p) => p.side === side)) {
+      missing.push(`Licence ${side}`);
+    }
+  }
+  if (!bundle.approvedVehicle) {
+    missing.push('Vehicle choice');
+  } else if (bundle.approvedVehicle.choice === 'own' && !bundle.approvedVehicle.r2_key) {
+    missing.push('Registration');
+  }
+  return missing;
+}
+
+function DriverExpandedPanel({
+  d,
+  bundle,
+  user,
+  generalContracts,
+  rentalContract,
+}: {
+  d: DriverRow;
+  bundle: DriverDetailsBundle;
+  user: AuthUser;
+  generalContracts: ActiveContractRow[];
+  rentalContract: ActiveContractRow | null;
+}) {
+  const prefix = `/drivers/${d.id}`;
+  const pending = bundle.submission;
+
+  return (
+    <div class="space-y-5 border-t border-slate-200 bg-slate-50/60 p-4 sm:p-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2 text-sm">
+          <Badge text={d.station} tone="purple" />
+          <Badge text={d.status} tone={d.status === 'Active' ? 'green' : d.status === 'Quit' ? 'red' : 'amber'} />
+          <span class="text-slate-700">
+            SIN:{' '}
+            <strong>
+              {d.sin_encrypted
+                ? 'received and encrypted'
+                : pending?.sin_encrypted
+                  ? 'submitted, awaiting review'
+                  : 'not on file'}
+            </strong>
+          </span>
+        </div>
+        {d.sin_encrypted && user.isAdmin && (
+          <a
+            href={`${prefix}/sin`}
+            class="rounded-lg border border-brand-300 bg-white px-3 py-1.5 text-xs font-semibold text-brand-700 hover:bg-brand-50"
+          >
+            View SIN with Password
+          </a>
+        )}
+      </div>
+
+      {bundle.approvedPhotos.length > 0 ? (
+        <div>
+          <h4 class="mb-2 text-xs font-bold uppercase tracking-wider text-slate-600">Approved Licence Photos</h4>
+          <div class="grid gap-3 sm:grid-cols-2 md:max-w-lg">
+            {bundle.approvedPhotos.map((p) => (
+              <div class="rounded-xl border border-slate-200 bg-white p-3">
+                <div class="text-xs font-bold uppercase text-slate-700">Licence {p.side}</div>
+                {p.format === 'heic' ? (
+                  <p class="mt-2 text-xs text-slate-500">HEIC photo — use download below to view.</p>
+                ) : (
+                  <img
+                    loading="lazy"
+                    alt={`Driver licence ${p.side}`}
+                    src={`${prefix}/licence/approved/${p.side}?preview=1`}
+                    class="mt-2 h-36 w-full rounded-lg bg-slate-100 object-contain"
+                  />
+                )}
+                <a
+                  href={`${prefix}/licence/approved/${p.side}`}
+                  class="mt-2 inline-block text-xs font-semibold text-brand-700 hover:underline"
+                >
+                  Download photo
+                </a>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <p class="text-xs text-slate-500">Driver licence photos: not on file.</p>
+      )}
+
+      {bundle.approvedVehicle && (
+        <div class="rounded-xl border border-slate-200 bg-white p-3 text-sm">
+          {bundle.approvedVehicle.choice === 'rental' ? (
+            <strong>Approved Vehicle Preference: Flyvan rental requested</strong>
+          ) : (
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong>Driver&apos;s Own Van:</strong>{' '}
+                {[bundle.approvedVehicle.year, bundle.approvedVehicle.make, bundle.approvedVehicle.model]
+                  .filter(Boolean)
+                  .join(' ')}{' '}
+                · Plate <span class="font-mono font-semibold">{bundle.approvedVehicle.plate}</span>
+              </span>
+              {bundle.approvedVehicle.r2_key && (
+                <a
+                  href={`${prefix}/registration/approved`}
+                  class="text-xs font-semibold text-brand-700 hover:underline"
+                >
+                  Download Registration Photo
+                </a>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div class="rounded-xl border border-slate-200 bg-white p-3 text-sm">
+        {d.work_declaration_at ? (
+          <div>
+            <strong>Work authorization self-declaration acknowledged</strong> · {formatTorontoTimestamp(d.work_declaration_at)}
+            <p class="mt-1 text-xs text-slate-600">{d.work_declaration_text}</p>
+          </div>
+        ) : (
+          <span class="text-slate-500">Work authorization self-declaration: not on file.</span>
+        )}
+      </div>
+
+      {bundle.signatures.length > 0 ? (
+        <details class="rounded-xl border border-slate-200 bg-white p-3">
+          <summary class="cursor-pointer text-sm font-bold text-slate-900">
+            Signed Documents ({bundle.signatures.length})
+          </summary>
+          <div class="mt-3 space-y-2">
+            {bundle.signatures.map((s) => (
+              <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-xs">
+                <div>
+                  <strong class="text-slate-900">{s.title}</strong> · Signed by {s.signer_name} ·{' '}
+                  {formatTorontoTimestamp(s.signed_at)}
+                </div>
+                <a href={`${prefix}/contracts/${s.id}`} class="font-semibold text-brand-700 hover:underline">
+                  View Signing Record &amp; PDF
+                </a>
+              </div>
+            ))}
+          </div>
+        </details>
+      ) : (
+        <p class="text-xs text-slate-500">Signed documents: none</p>
+      )}
+
+      {pending ? (
+        <div class="space-y-4 rounded-xl border-2 border-amber-300 bg-amber-50/70 p-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-base font-bold text-amber-950">Pending Onboarding Submission</h3>
+            <Badge text="Awaiting Review" tone="amber" />
+          </div>
+
+          <DataTable
+            headers={['Name', 'Driver ID', 'Address', 'Phone', 'Email', 'SIN']}
+            rows={[
+              [
+                pending.name || d.name,
+                pending.driver_code || '—',
+                pending.address,
+                pending.phone,
+                pending.email,
+                pending.sin_encrypted ? 'Received · encrypted' : 'No SIN submitted',
+              ],
+            ]}
+          />
+
+          <div class="text-xs text-slate-700">
+            <strong>Work declaration acknowledged:</strong> {formatTorontoTimestamp(pending.work_declaration_at)}
+          </div>
+
+          {bundle.pendingVehicle && (
+            <div class="rounded-lg border border-amber-200 bg-white p-3 text-sm">
+              {bundle.pendingVehicle.choice === 'rental' ? (
+                <strong>Requested Vehicle: Flyvan rental</strong>
+              ) : (
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <strong>Own Van Submitted:</strong>{' '}
+                    {[bundle.pendingVehicle.year, bundle.pendingVehicle.make, bundle.pendingVehicle.model]
+                      .filter(Boolean)
+                      .join(' ')}{' '}
+                    · Plate {bundle.pendingVehicle.plate}
+                  </span>
+                  {bundle.pendingVehicle.r2_key && (
+                    <a
+                      href={`${prefix}/registration/pending`}
+                      class="text-xs font-semibold text-brand-700 hover:underline"
+                    >
+                      Download Pending Registration
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {bundle.pendingPhotos.length > 0 && (
+            <div class="grid gap-3 sm:grid-cols-2 md:max-w-lg">
+              {bundle.pendingPhotos.map((p) => (
+                <div class="rounded-lg border border-amber-200 bg-white p-3">
+                  <div class="text-xs font-bold uppercase text-slate-700">Pending Licence {p.side}</div>
+                  {p.format !== 'heic' && (
+                    <img
+                      loading="lazy"
+                      alt={`Pending licence ${p.side}`}
+                      src={`${prefix}/licence/pending/${p.side}?preview=1`}
+                      class="mt-2 h-32 w-full rounded bg-slate-100 object-contain"
+                    />
+                  )}
+                  <a
+                    href={`${prefix}/licence/pending/${p.side}`}
+                    class="mt-2 inline-block text-xs font-semibold text-brand-700 hover:underline"
+                  >
+                    Download Pending {p.side}
+                  </a>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div class="flex flex-wrap gap-3">
+            <form method="post" action={`${prefix}/approve`}>
+              <PrimaryButton label="Approve & Apply Update" />
+            </form>
+            <form method="post" action={`${prefix}/reject`}>
+              <button
+                type="submit"
+                class="rounded-lg border border-rose-300 bg-white px-4 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+              >
+                Reject Submission
+              </button>
+            </form>
+          </div>
+        </div>
+      ) : (
+        <div class="rounded-xl border border-brand-200 bg-white p-4">
+          <h3 class="text-sm font-bold text-slate-900">Send Onboarding &amp; Contracts Link (Valid 24 Hours)</h3>
+          <p class="mt-1 text-xs text-slate-600">
+            Select driver contracts to sign.{' '}
+            {rentalContract
+              ? `Vehicle rental agreement ("${rentalContract.title}") is attached automatically and shown only if the driver chooses a Flyvan van.`
+              : 'No active vehicle rental agreement uploaded; drivers cannot choose a Flyvan van until an admin uploads one.'}
+          </p>
+          <form method="post" action={`${prefix}/invite`} class="mt-3 space-y-3">
+            {generalContracts.length > 0 ? (
+              <div class="flex flex-wrap gap-3">
+                {generalContracts.map((cDoc) => (
+                  <label class="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm hover:bg-slate-50">
+                    <input type="checkbox" name={`contract_${cDoc.id}`} value="yes" />
+                    <span>{cDoc.title}</span>
+                  </label>
+                ))}
+              </div>
+            ) : (
+              <p class="text-xs text-amber-700">
+                No active driver contracts uploaded yet.{' '}
+                {user.isAdmin ? (
+                  <a href="/contracts" class="font-semibold underline">
+                    Upload contracts
+                  </a>
+                ) : (
+                  'Ask an admin to upload approved contracts.'
+                )}
+              </p>
+            )}
+            <PrimaryButton label="Generate Driver Link" />
+          </form>
+        </div>
+      )}
+
+      <details class="rounded-xl border border-slate-200 bg-white p-4">
+        <summary class="cursor-pointer text-sm font-bold text-slate-900">Edit Driver Record Directly</summary>
+        <form method="post" action={prefix} class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Field label="Name" required>
+            <input name="name" type="text" required maxlength={120} value={d.name} />
+          </Field>
+          <Field label="Driver ID">
+            <input name="driver_code" type="text" maxlength={40} value={d.driver_code} />
+          </Field>
+          <Field label="Station">
+            <select name="station">
+              {(user.isAdmin ? STATIONS : [user.station!]).map((s) => (
+                <option value={s} selected={d.station === s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Status">
+            <select name="status">
+              {DRIVER_STATUSES.map((s) => (
+                <option value={s} selected={d.status === s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Phone">
+            <input name="phone" type="text" maxlength={40} value={d.phone} />
+          </Field>
+          <Field label="Email">
+            <input name="email" type="email" maxlength={160} value={d.email} />
+          </Field>
+          <Field label="Contract">
+            <select name="contract">
+              {CONTRACT_OUTCOMES.map((o) => (
+                <option value={o} selected={d.contract === o}>
+                  {o}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Insurance">
+            <select name="insurance">
+              {INSURANCE_CHOICES.map((ins) => (
+                <option value={ins} selected={d.insurance === ins}>
+                  {ins}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Address" className="sm:col-span-2 lg:col-span-4">
+            <textarea name="address" rows={2} maxlength={240}>
+              {d.address}
+            </textarea>
+          </Field>
+          <div class="sm:col-span-2 lg:col-span-4">
+            <PrimaryButton label="Save Driver" />
+          </div>
+        </form>
+      </details>
+    </div>
+  );
+}
+
+driverRoutes.get('/api/onboarding-count', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Unauthorized' }, 401);
+
+  const row = user.isAdmin
+    ? await c.env.DB.prepare(
+        'SELECT COUNT(*) AS count, MAX(id) AS max_id, MAX(submitted_at) AS submitted FROM submissions',
+      ).first<{ count: number; max_id: number | null; submitted: string | null }>()
+    : await c.env.DB.prepare(
+        `SELECT COUNT(*) AS count, MAX(s.id) AS max_id, MAX(s.submitted_at) AS submitted
+         FROM submissions s
+         JOIN drivers d ON d.id = s.driver_id
+         WHERE d.station = ?`,
+      )
+        .bind(user.station)
+        .first<{ count: number; max_id: number | null; submitted: string | null }>();
+
+  const count = Number(row?.count ?? 0);
+  const key = row?.max_id ? `${row.max_id}-${row.submitted ?? ''}` : '';
+  return c.json({ count, key });
+});
+
+driverRoutes.get('/drivers', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const stationParam = c.req.query('station') ?? '';
+  const stationFilter =
+    user.isAdmin && STATIONS.includes(stationParam as Station)
+      ? stationParam
+      : user.isAdmin
+        ? 'All'
+        : user.station!;
+  const statusParam = c.req.query('status') ?? '';
+  const statusFilter = DRIVER_STATUSES.includes(statusParam as (typeof DRIVER_STATUSES)[number])
+    ? statusParam
+    : 'All';
+  const search = (c.req.query('q') ?? '').trim().slice(0, 80).toLowerCase();
+
+  const allDrivers = user.isAdmin
+    ? (await c.env.DB.prepare('SELECT * FROM drivers ORDER BY station, name').all<DriverRow>()).results
+    : (
+        await c.env.DB.prepare('SELECT * FROM drivers WHERE station = ? ORDER BY name')
+          .bind(user.station)
+          .all<DriverRow>()
+      ).results;
+
+  const filtered = allDrivers.filter(
+    (d) =>
+      (stationFilter === 'All' || d.station === stationFilter) &&
+      (statusFilter === 'All' || d.status === statusFilter) &&
+      (!search ||
+        [d.name, d.driver_code, d.address, d.email, d.phone].some((v) =>
+          String(v ?? '').toLowerCase().includes(search),
+        )),
+  );
+
+  const [generalContractsRes, rentalDoc] = await Promise.all([
+    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'general' ORDER BY id").all<ActiveContractRow>(),
+    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'rental' ORDER BY id DESC LIMIT 1").first<ActiveContractRow>(),
+  ]);
+
+  const bundles = await Promise.all(filtered.map((d) => loadDriverBundle(c.env.DB, d.id)));
+  const error = c.req.query('error');
+  const success = c.req.query('success');
+
+  return c.html(
+    <Layout
+      title="Driver Directory"
+      subtitle="Search drivers, expand profiles to review documents, and send onboarding invites."
+      user={user}
+      activePath="/drivers"
+      pendingCount={c.get('pendingCount')}
+      sundayMissingVans={c.get('sundayMissingVans')}
+    >
+      {error && <Alert message={error} tone="error" />}
+      {success && <Alert message={success} tone="success" />}
+
+      <Card>
+        <form method="get" action="/drivers" class="flex flex-wrap items-end gap-3">
+          <Field label="Search Drivers" className="min-w-[220px] flex-1">
+            <input name="q" type="search" value={search} placeholder="Name, Driver ID, phone, or email" />
+          </Field>
+          {user.isAdmin && (
+            <Field label="Station" className="w-36">
+              <select name="station">
+                <option value="All" selected={stationFilter === 'All'}>All</option>
+                {STATIONS.map((s) => (
+                  <option value={s} selected={stationFilter === s}>{s}</option>
+                ))}
+              </select>
+            </Field>
+          )}
+          <Field label="Status" className="w-36">
+            <select name="status">
+              <option value="All" selected={statusFilter === 'All'}>All</option>
+              {DRIVER_STATUSES.map((s) => (
+                <option value={s} selected={statusFilter === s}>{s}</option>
+              ))}
+            </select>
+          </Field>
+          <PrimaryButton label="Search" />
+          <SecondaryButton label="Add Driver" href="/onboarding" />
+        </form>
+        <p class="mt-3 text-xs text-slate-500">
+          Showing {filtered.length} driver{filtered.length === 1 ? '' : 's'}. Click any row to expand documents, onboarding links, and edit controls.
+        </p>
+      </Card>
+
+      <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+        <div class="hidden grid-cols-12 gap-3 bg-brand-600 px-4 py-3 text-xs font-bold uppercase tracking-wider text-white md:grid">
+          <span class="col-span-1">ID</span>
+          <span class="col-span-2">Name</span>
+          <span class="col-span-3">Address</span>
+          <span class="col-span-2">Email</span>
+          <span class="col-span-2">Phone</span>
+          <span class="col-span-1">Contract</span>
+          <span class="col-span-1">Insurance</span>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div class="p-6 text-center text-sm text-slate-500">No drivers match your filters.</div>
+        ) : (
+          filtered.map((d, idx) => {
+            const bundle = bundles[idx];
+            const missing = computeMissingFields(d, bundle);
+            const hasPending = Boolean(bundle.submission);
+            const borderTone = hasPending
+              ? 'border-l-4 border-l-amber-500 bg-amber-50/40'
+              : missing.length
+                ? 'border-l-4 border-l-rose-400 bg-rose-50/25'
+                : 'border-l-4 border-l-emerald-500 bg-emerald-50/25';
+
+            const statusNote = hasPending
+              ? `Submitted · awaiting review · SIN ${bundle.submission?.sin_encrypted || d.sin_encrypted ? 'received (masked)' : 'not submitted'}`
+              : missing.length
+                ? `Missing: ${missing.join(', ')}`
+                : 'Profile complete';
+
+            return (
+              <div class={`border-b border-slate-200 last:border-b-0 ${borderTone}`}>
+                <details id={`driver-${d.id}`} class="group">
+                  <summary class="grid cursor-pointer grid-cols-1 gap-2 px-4 py-3 text-sm hover:bg-brand-50/50 md:grid-cols-12 md:items-center md:gap-3">
+                    <span class="font-mono font-bold text-brand-700 md:col-span-1">
+                      {d.driver_code || '—'}
+                    </span>
+                    <span class="font-bold text-slate-900 md:col-span-2">{d.name}</span>
+                    <span class="text-xs text-slate-600 md:col-span-3">{d.address || 'Address missing'}</span>
+                    <span class="truncate text-xs text-slate-600 md:col-span-2">{d.email || 'Email missing'}</span>
+                    <span class="text-xs text-slate-600 md:col-span-2">{d.phone || 'Phone missing'}</span>
+                    <span class="md:col-span-1">
+                      <Badge
+                        text={`Contract ${d.contract}`}
+                        tone={d.contract === 'Yes' ? 'green' : d.contract === 'No' ? 'red' : 'slate'}
+                      />
+                    </span>
+                    <span class="md:col-span-1">
+                      <Badge
+                        text={d.insurance}
+                        tone={d.insurance === 'Added' ? 'green' : 'red'}
+                      />
+                    </span>
+                  </summary>
+
+                  <DriverExpandedPanel
+                    d={d}
+                    bundle={bundle}
+                    user={user}
+                    generalContracts={generalContractsRes.results}
+                    rentalContract={rentalDoc ?? null}
+                  />
+                </details>
+
+                <div class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-white/70 px-4 py-2 text-xs">
+                  <span class={hasPending ? 'font-semibold text-amber-800' : missing.length ? 'text-rose-700' : 'text-emerald-700 font-medium'}>
+                    {statusNote}
+                  </span>
+                  <form method="post" action={`/drivers/${d.id}/quick`} class="flex flex-wrap items-center gap-2">
+                    <select name="status" class="!w-auto !py-1 !text-xs">
+                      {DRIVER_STATUSES.map((s) => (
+                        <option value={s} selected={d.status === s}>{s}</option>
+                      ))}
+                    </select>
+                    <select name="insurance" class="!w-auto !py-1 !text-xs">
+                      {INSURANCE_CHOICES.map((ins) => (
+                        <option value={ins} selected={d.insurance === ins}>{ins}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="submit"
+                      class="rounded-md bg-slate-800 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-900 cursor-pointer"
+                    >
+                      Quick Save
+                    </button>
+                  </form>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </Layout>,
+  );
+});
+
+driverRoutes.get('/onboarding', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const pendingOnly = c.req.query('pending') === '1';
+  const drivers = user.isAdmin
+    ? (
+        await c.env.DB.prepare(
+          `SELECT d.*
+           FROM drivers d
+           LEFT JOIN submissions s ON s.driver_id = d.id
+           ${pendingOnly ? 'WHERE s.id IS NOT NULL' : ''}
+           ORDER BY (s.id IS NULL), s.id DESC, d.name`,
+        ).all<DriverRow>()
+      ).results
+    : (
+        await c.env.DB.prepare(
+          `SELECT d.*
+           FROM drivers d
+           LEFT JOIN submissions s ON s.driver_id = d.id
+           WHERE d.station = ? ${pendingOnly ? 'AND s.id IS NOT NULL' : ''}
+           ORDER BY (s.id IS NULL), s.id DESC, d.name`,
+        )
+          .bind(user.station)
+          .all<DriverRow>()
+      ).results;
+
+  const [generalContractsRes, rentalDoc] = await Promise.all([
+    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'general' ORDER BY id").all<ActiveContractRow>(),
+    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'rental' ORDER BY id DESC LIMIT 1").first<ActiveContractRow>(),
+  ]);
+
+  const bundles = await Promise.all(drivers.map((d) => loadDriverBundle(c.env.DB, d.id)));
+  const error = c.req.query('error');
+  const success = c.req.query('success');
+
+  return c.html(
+    <Layout
+      title={pendingOnly ? 'Pending Onboarding Review' : 'Driver Onboarding'}
+      subtitle="Add new drivers, issue 24-hour onboarding links, and approve incoming submissions."
+      user={user}
+      activePath="/onboarding"
+      pendingCount={c.get('pendingCount')}
+      sundayMissingVans={c.get('sundayMissingVans')}
+    >
+      {error && <Alert message={error} tone="error" />}
+      {success && <Alert message={success} tone="success" />}
+
+      {pendingOnly ? (
+        <Card
+          title={`Awaiting Review (${drivers.length})`}
+          actions={<SecondaryButton label="Show All Profiles" href="/onboarding" />}
+        >
+          <p class="text-sm text-slate-600">
+            Review submitted profile details, driver&apos;s licence images, and vehicle choices below before approving.
+          </p>
+        </Card>
+      ) : (
+        <Card
+          title="Add New Driver"
+          actions={<SecondaryButton label="Open Driver Directory" href="/drivers" />}
+        >
+          <form method="post" action="/drivers" class="grid gap-3 sm:grid-cols-4">
+            <Field label="Driver Full Name" required className="sm:col-span-2">
+              <input name="name" type="text" required maxlength={120} placeholder="e.g. Jordan Taylor" />
+            </Field>
+            <Field label="Driver ID (optional)">
+              <input name="driver_code" type="text" maxlength={40} placeholder="e.g. T1001" />
+            </Field>
+            <Field label="Station" required>
+              <select name="station">
+                {(user.isAdmin ? STATIONS : [user.station!]).map((s) => (
+                  <option value={s}>{s}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Initial Status" required>
+              <select name="status">
+                <option value="Onboarding">Onboarding</option>
+                {DRIVER_STATUSES.filter((s) => s !== 'Onboarding').map((s) => (
+                  <option value={s}>{s}</option>
+                ))}
+              </select>
+            </Field>
+            <div class="flex items-end sm:col-span-3">
+              <PrimaryButton label="Create Driver Profile" />
+            </div>
+          </form>
+        </Card>
+      )}
+
+      {drivers.length === 0 ? (
+        <Card>
+          <p class="text-sm text-slate-500">
+            {pendingOnly ? 'No onboarding submissions are currently awaiting review.' : 'No drivers created yet.'}
+          </p>
+        </Card>
+      ) : (
+        <div class="space-y-4">
+          {drivers.map((d, idx) => {
+            const bundle = bundles[idx];
+            return (
+              <Card
+                title={d.name}
+                subtitle={`${d.station} · ${d.status} · Driver ID: ${d.driver_code || 'Pending'}`}
+              >
+                <DriverExpandedPanel
+                  d={d}
+                  bundle={bundle}
+                  user={user}
+                  generalContracts={generalContractsRes.results}
+                  rentalContract={rentalDoc ?? null}
+                />
+              </Card>
+            );
+          })}
+        </div>
+      )}
+    </Layout>,
+  );
+});
+
+driverRoutes.post('/drivers', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const body = await c.req.parseBody();
+  const name = String(body.name ?? '').trim();
+  const driverCode = String(body.driver_code ?? '').trim();
+  const station = String(body.station ?? '') as Station;
+  const status = String(body.status ?? 'Onboarding');
+
+  if (
+    !name ||
+    name.length > 120 ||
+    driverCode.length > 40 ||
+    !STATIONS.includes(station) ||
+    !stationAllowed(user, station) ||
+    !DRIVER_STATUSES.includes(status as (typeof DRIVER_STATUSES)[number])
+  ) {
+    return c.redirect('/onboarding?error=' + encodeURIComponent('Check driver name, station, and status.'));
+  }
+
+  const now = new Date().toISOString();
+  const res = await c.env.DB.prepare(
+    'INSERT INTO drivers (name, driver_code, station, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+  )
+    .bind(name, driverCode, station, status, now, now)
+    .run();
+
+  const id = Number(res.meta.last_row_id);
+  await recordAudit({
+    db: c.env.DB,
+    actorUserId: user.id,
+    actorUsername: user.username,
+    action: 'driver_created',
+    targetType: 'driver',
+    targetId: id,
+    station,
+    details: { name, driverCode, status },
+    ip: getClientIp(c),
+    dataKey: c.env.DATA_KEY,
+  });
+
+  return c.redirect(`/drivers#driver-${id}`);
+});
+
+driverRoutes.post('/drivers/:id', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const id = Number(c.req.param('id'));
+  const driver = await c.env.DB.prepare('SELECT * FROM drivers WHERE id = ?').bind(id).first<DriverRow>();
+  if (!driver || !stationAllowed(user, driver.station)) {
+    return c.text('Driver unavailable.', 404);
+  }
+
+  const body = await c.req.parseBody();
+  const name = String(body.name ?? '').trim();
+  const driverCode = String(body.driver_code ?? driver.driver_code ?? '').trim();
+  const station = String(body.station ?? driver.station) as Station;
+  const status = String(body.status ?? '');
+  const address = String(body.address ?? '').trim();
+  const phone = String(body.phone ?? '').trim();
+  const email = String(body.email ?? '').trim();
+  const contract = String(body.contract ?? '');
+  const insurance = String(body.insurance ?? '');
+
+  if (
+    !name ||
+    name.length > 120 ||
+    driverCode.length > 40 ||
+    !STATIONS.includes(station) ||
+    !stationAllowed(user, station) ||
+    !DRIVER_STATUSES.includes(status as (typeof DRIVER_STATUSES)[number]) ||
+    address.length > 240 ||
+    phone.length > 40 ||
+    (email && !emailSchema.safeParse(email).success) ||
+    !CONTRACT_OUTCOMES.includes(contract as (typeof CONTRACT_OUTCOMES)[number]) ||
+    !INSURANCE_CHOICES.includes(insurance as (typeof INSURANCE_CHOICES)[number])
+  ) {
+    return c.redirect(`/drivers?error=${encodeURIComponent('Check driver details and try again.')}#driver-${id}`);
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE drivers
+     SET name = ?, driver_code = ?, station = ?, status = ?, address = ?, phone = ?, email = ?, contract = ?, insurance = ?, updated_at = ?
+     WHERE id = ?`,
+  )
+    .bind(name, driverCode, station, status, address, phone, email, contract, insurance, new Date().toISOString(), id)
+    .run();
+
+  await recordAudit({
+    db: c.env.DB,
+    actorUserId: user.id,
+    actorUsername: user.username,
+    action: 'driver_updated',
+    targetType: 'driver',
+    targetId: id,
+    station,
+    ip: getClientIp(c),
+    dataKey: c.env.DATA_KEY,
+  });
+
+  return c.redirect(`/drivers?success=${encodeURIComponent('Driver updated.')}#driver-${id}`);
+});
+
+driverRoutes.post('/drivers/:id/quick', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const id = Number(c.req.param('id'));
+  const driver = await c.env.DB.prepare('SELECT station FROM drivers WHERE id = ?')
+    .bind(id)
+    .first<{ station: Station }>();
+  if (!driver || !stationAllowed(user, driver.station)) {
+    return c.text('Driver unavailable.', 404);
+  }
+
+  const body = await c.req.parseBody();
+  const status = String(body.status ?? '');
+  const insurance = String(body.insurance ?? '');
+
+  if (
+    !DRIVER_STATUSES.includes(status as (typeof DRIVER_STATUSES)[number]) ||
+    !INSURANCE_CHOICES.includes(insurance as (typeof INSURANCE_CHOICES)[number])
+  ) {
+    return c.redirect('/drivers?error=' + encodeURIComponent('Choose a valid driver status and insurance value.'));
+  }
+
+  await c.env.DB.prepare('UPDATE drivers SET status = ?, insurance = ?, updated_at = ? WHERE id = ?')
+    .bind(status, insurance, new Date().toISOString(), id)
+    .run();
+
+  return c.redirect(`/drivers#driver-${id}`);
+});
+
+driverRoutes.post('/drivers/:id/invite', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const id = Number(c.req.param('id'));
+  const driver = await c.env.DB.prepare('SELECT * FROM drivers WHERE id = ?').bind(id).first<DriverRow>();
+  if (!driver || !stationAllowed(user, driver.station)) {
+    return c.text('Driver unavailable.', 404);
+  }
+
+  const pendingSub = await c.env.DB.prepare('SELECT id FROM submissions WHERE driver_id = ?').bind(id).first();
+  if (pendingSub) {
+    return c.redirect(
+      `/drivers?error=${encodeURIComponent('Review the pending onboarding submission before issuing a new link.')}#driver-${id}`,
+    );
+  }
+
+  const body = await c.req.parseBody();
+  const available = (
+    await c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'general' ORDER BY id").all<ActiveContractRow>()
+  ).results;
+  const rental = await c.env.DB.prepare(
+    "SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'rental' ORDER BY id DESC LIMIT 1",
+  ).first<ActiveContractRow>();
+
+  const selected = available.filter((doc) => body[`contract_${doc.id}`] === 'yes');
+  if (Object.keys(body).some((k) => k.startsWith('contract_') && !available.some((doc) => `contract_${doc.id}` === k))) {
+    return c.redirect(`/drivers?error=${encodeURIComponent('A selected contract is no longer active. Refresh and retry.')}#driver-${id}`);
+  }
+
+  const rawToken = randomToken(32);
+  const tokenHash = await sha256Hex(rawToken);
+  const now = Date.now();
+
+  const statements: D1PreparedStatement[] = [
+    c.env.DB.prepare('UPDATE invites SET expires_at = 0 WHERE driver_id = ? AND used = 0').bind(id),
+    c.env.DB.prepare(
+      'INSERT INTO invites (token_hash, driver_id, expires_at, used, created_by, created_at) VALUES (?, ?, ?, 0, ?, ?)',
+    ).bind(tokenHash, id, now + INVITE_TTL_MS, user.id, new Date(now).toISOString()),
+  ];
+
+  for (const doc of [...selected, ...(rental ? [rental] : [])]) {
+    statements.push(
+      c.env.DB.prepare('INSERT INTO invite_contracts (invite_token_hash, document_id) VALUES (?, ?)').bind(
+        tokenHash,
+        doc.id,
+      ),
+    );
+  }
+
+  await c.env.DB.batch(statements);
+
+  await recordAudit({
+    db: c.env.DB,
+    actorUserId: user.id,
+    actorUsername: user.username,
+    action: 'invite_issued',
+    targetType: 'driver',
+    targetId: id,
+    station: driver.station,
+    details: { general_contracts: selected.map((s) => s.id), rental_contract: rental?.id ?? null },
+    ip: getClientIp(c),
+    dataKey: c.env.DATA_KEY,
+  });
+
+  const shareUrl = `${new URL(c.req.url).origin}/onboard/${rawToken}`;
+
+  return c.html(
+    <Layout
+      title="Driver Onboarding Link Ready"
+      user={user}
+      activePath="/drivers"
+      pendingCount={c.get('pendingCount')}
+      sundayMissingVans={c.get('sundayMissingVans')}
+    >
+      <Card
+        title={`Invite Link for ${driver.name}`}
+        subtitle="Expires in 24 hours and accepts one submission. Any earlier unused link for this driver has been deactivated."
+      >
+        <div class="space-y-4">
+          <div class="text-sm text-slate-700">
+            <p>
+              <strong>Driver contracts:</strong>{' '}
+              {selected.length ? selected.map((s) => s.title).join(', ') : 'None selected'}
+            </p>
+            <p>
+              <strong>Vehicle rental agreement:</strong>{' '}
+              {rental ? `${rental.title} (shown only if driver chooses a Flyvan rental)` : 'Not configured'}
+            </p>
+          </div>
+          <textarea id="invite-link-box" readonly rows={2} class="font-mono text-xs">
+            {shareUrl}
+          </textarea>
+          <div class="flex flex-wrap items-center gap-3">
+            <SecondaryButton label="Copy Onboarding Link" dataCopy="invite-link-box" />
+            <span data-copy-status role="status" class="text-xs font-semibold text-emerald-700" />
+            <a href={shareUrl} target="_blank" rel="noopener" class="text-xs font-semibold text-brand-700 hover:underline">
+              Open link for testing
+            </a>
+            <a href={`/drivers#driver-${id}`} class="text-xs font-semibold text-slate-600 hover:underline">
+              Back to driver
+            </a>
+          </div>
+        </div>
+      </Card>
+    </Layout>,
+  );
+});
+
+driverRoutes.post('/drivers/:id/approve', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const id = Number(c.req.param('id'));
+  const driver = await c.env.DB.prepare('SELECT * FROM drivers WHERE id = ?').bind(id).first<DriverRow>();
+  if (!driver || !stationAllowed(user, driver.station)) {
+    return c.text('Driver unavailable.', 404);
+  }
+
+  const update = await c.env.DB.prepare('SELECT * FROM submissions WHERE driver_id = ?')
+    .bind(id)
+    .first<SubmissionRow>();
+  if (!update) return c.redirect(`/drivers#driver-${id}`);
+
+  const [pendingPhotosRes, pendingVehicle, approvedPhotosRes, approvedVehicle] = await Promise.all([
+    c.env.DB.prepare("SELECT r2_key FROM licence_photos WHERE driver_id = ? AND stage = 'pending'").bind(id).all<{ r2_key: string }>(),
+    c.env.DB.prepare("SELECT choice FROM driver_vehicles WHERE driver_id = ? AND stage = 'pending'").bind(id).first<{ choice: string }>(),
+    c.env.DB.prepare("SELECT r2_key FROM licence_photos WHERE driver_id = ? AND stage = 'approved'").bind(id).all<{ r2_key: string }>(),
+    c.env.DB.prepare("SELECT r2_key FROM driver_vehicles WHERE driver_id = ? AND stage = 'approved'").bind(id).first<{ r2_key: string | null }>(),
+  ]);
+
+  let setContractYes = false;
+  if (update.invite_token_hash) {
+    const reqDocs = (
+      await c.env.DB.prepare(
+        `SELECT ic.document_id, cd.kind
+         FROM invite_contracts ic
+         JOIN contract_documents cd ON cd.id = ic.document_id
+         WHERE ic.invite_token_hash = ?`,
+      )
+        .bind(update.invite_token_hash)
+        .all<{ document_id: number; kind: 'general' | 'rental' }>()
+    ).results.filter((doc) => doc.kind !== 'rental' || pendingVehicle?.choice === 'rental');
+
+    if (reqDocs.length > 0) {
+      const signedDocs = (
+        await c.env.DB.prepare('SELECT document_id FROM contract_signatures WHERE invite_token_hash = ?')
+          .bind(update.invite_token_hash)
+          .all<{ document_id: number }>()
+      ).results;
+      const signedSet = new Set(signedDocs.map((s) => s.document_id));
+      setContractYes = reqDocs.every((doc) => signedSet.has(doc.document_id));
+    }
+  }
+
+  const statements: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `UPDATE drivers
+       SET name = COALESCE(?, name),
+           address = ?,
+           phone = ?,
+           email = ?,
+           sin_encrypted = COALESCE(?, sin_encrypted),
+           driver_code = COALESCE(?, driver_code),
+           work_declaration_at = COALESCE(?, work_declaration_at),
+           work_declaration_text = COALESCE(?, work_declaration_text),
+           contract = CASE WHEN ? = 1 THEN 'Yes' ELSE contract END,
+           updated_at = ?
+       WHERE id = ?`,
+    ).bind(
+      update.name,
+      update.address,
+      update.phone,
+      update.email,
+      update.sin_encrypted,
+      update.driver_code,
+      update.work_declaration_at,
+      update.work_declaration_text,
+      setContractYes ? 1 : 0,
+      new Date().toISOString(),
+      id,
+    ),
+  ];
+
+  const keysToDelete: string[] = [];
+  if (pendingPhotosRes.results.length > 0) {
+    for (const old of approvedPhotosRes.results) keysToDelete.push(old.r2_key);
+    statements.push(c.env.DB.prepare("DELETE FROM licence_photos WHERE driver_id = ? AND stage = 'approved'").bind(id));
+    statements.push(c.env.DB.prepare("UPDATE licence_photos SET stage = 'approved' WHERE driver_id = ? AND stage = 'pending'").bind(id));
+  }
+
+  if (pendingVehicle) {
+    if (approvedVehicle?.r2_key) keysToDelete.push(approvedVehicle.r2_key);
+    statements.push(c.env.DB.prepare("DELETE FROM driver_vehicles WHERE driver_id = ? AND stage = 'approved'").bind(id));
+    statements.push(c.env.DB.prepare("UPDATE driver_vehicles SET stage = 'approved' WHERE driver_id = ? AND stage = 'pending'").bind(id));
+  }
+
+  statements.push(c.env.DB.prepare('DELETE FROM submissions WHERE driver_id = ?').bind(id));
+  await c.env.DB.batch(statements);
+
+  if (keysToDelete.length > 0) {
+    await Promise.all(keysToDelete.map((k) => c.env.FILES.delete(k).catch(() => {})));
+  }
+
+  await recordAudit({
+    db: c.env.DB,
+    actorUserId: user.id,
+    actorUsername: user.username,
+    action: 'onboarding_approved',
+    targetType: 'driver',
+    targetId: id,
+    station: driver.station,
+    details: { contract_yes: setContractYes },
+    ip: getClientIp(c),
+    dataKey: c.env.DATA_KEY,
+  });
+
+  return c.redirect(`/drivers?success=${encodeURIComponent(`Approved onboarding for ${update.name}.`)}#driver-${id}`);
+});
+
+driverRoutes.post('/drivers/:id/reject', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const id = Number(c.req.param('id'));
+  const driver = await c.env.DB.prepare('SELECT station FROM drivers WHERE id = ?')
+    .bind(id)
+    .first<{ station: Station }>();
+  if (!driver || !stationAllowed(user, driver.station)) {
+    return c.text('Driver unavailable.', 404);
+  }
+
+  const [pendingPhotosRes, pendingVehicle] = await Promise.all([
+    c.env.DB.prepare("SELECT r2_key FROM licence_photos WHERE driver_id = ? AND stage = 'pending'").bind(id).all<{ r2_key: string }>(),
+    c.env.DB.prepare("SELECT r2_key FROM driver_vehicles WHERE driver_id = ? AND stage = 'pending'").bind(id).first<{ r2_key: string | null }>(),
+  ]);
+
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM licence_photos WHERE driver_id = ? AND stage = 'pending'").bind(id),
+    c.env.DB.prepare("DELETE FROM driver_vehicles WHERE driver_id = ? AND stage = 'pending'").bind(id),
+    c.env.DB.prepare('DELETE FROM submissions WHERE driver_id = ?').bind(id),
+  ]);
+
+  const toDelete = [
+    ...pendingPhotosRes.results.map((p) => p.r2_key),
+    ...(pendingVehicle?.r2_key ? [pendingVehicle.r2_key] : []),
+  ];
+  if (toDelete.length > 0) {
+    await Promise.all(toDelete.map((k) => c.env.FILES.delete(k).catch(() => {})));
+  }
+
+  await recordAudit({
+    db: c.env.DB,
+    actorUserId: user.id,
+    actorUsername: user.username,
+    action: 'onboarding_rejected',
+    targetType: 'driver',
+    targetId: id,
+    station: driver.station,
+    ip: getClientIp(c),
+    dataKey: c.env.DATA_KEY,
+  });
+
+  return c.redirect(`/drivers?success=${encodeURIComponent('Pending submission rejected and purged.')}#driver-${id}`);
+});
+
+driverRoutes.get('/drivers/:id/sin', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+  if (!user.isAdmin) return c.text('Admin access required for SIN.', 403);
+
+  const id = Number(c.req.param('id'));
+  const driver = await c.env.DB.prepare('SELECT id, name, sin_encrypted FROM drivers WHERE id = ?')
+    .bind(id)
+    .first<{ id: number; name: string; sin_encrypted: string | null }>();
+  if (!driver?.sin_encrypted) return c.text('No SIN on file.', 404);
+
+  return c.html(
+    <Layout title="Confirm Password to Reveal SIN" user={user} activePath="/drivers">
+      <div class="mx-auto max-w-md">
+        <Card title={`Reveal SIN for ${driver.name}`} subtitle="This access is recorded in the security audit log.">
+          <form method="post" action={`/drivers/${id}/sin`} class="space-y-4">
+            <Field label="Confirm Your Admin Password" required>
+              <input name="password" type="password" required autocomplete="current-password" />
+            </Field>
+            <div class="flex items-center gap-3">
+              <PrimaryButton label="Reveal SIN" />
+              <SecondaryButton label="Cancel" href={`/drivers#driver-${id}`} />
+            </div>
+          </form>
+        </Card>
+      </div>
+    </Layout>,
+  );
+});
+
+driverRoutes.post('/drivers/:id/sin', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+  if (!user.isAdmin) return c.text('Admin access required for SIN.', 403);
+
+  const ip = getClientIp(c);
+  const limit = await checkRateLimit(c.env, 'sin', `${user.id}:${ip}`, 10, 60_000);
+  if (!limit.allowed) {
+    return c.text('Too many SIN reveal attempts. Wait a minute and try again.', 429);
+  }
+
+  const id = Number(c.req.param('id'));
+  const driver = await c.env.DB.prepare('SELECT id, name, station, sin_encrypted FROM drivers WHERE id = ?')
+    .bind(id)
+    .first<{ id: number; name: string; station: Station; sin_encrypted: string | null }>();
+  if (!driver?.sin_encrypted) return c.text('No SIN on file.', 404);
+
+  const body = await c.req.parseBody();
+  const password = String(body.password ?? '');
+  if (!(await verifyUserPassword(c.env.DB, user.id, password))) {
+    await recordAudit({
+      db: c.env.DB,
+      actorUserId: user.id,
+      actorUsername: user.username,
+      action: 'sin_reveal_denied',
+      targetType: 'driver',
+      targetId: id,
+      station: driver.station,
+      ip,
+      dataKey: c.env.DATA_KEY,
+    });
+    return c.html(
+      <Layout title="Confirm Password to Reveal SIN" user={user} activePath="/drivers">
+        <div class="mx-auto max-w-md">
+          <Card title={`Reveal SIN for ${driver.name}`}>
+            <Alert message="Incorrect password." />
+            <form method="post" action={`/drivers/${id}/sin`} class="space-y-4">
+              <Field label="Confirm Your Admin Password" required>
+                <input name="password" type="password" required autocomplete="current-password" />
+              </Field>
+              <PrimaryButton label="Reveal SIN" />
+            </form>
+          </Card>
+        </div>
+      </Layout>,
+      401,
+    );
+  }
+
+  const plaintextSin = await unsealText(driver.sin_encrypted, String(id), c.env.DATA_KEY);
+  await recordAudit({
+    db: c.env.DB,
+    actorUserId: user.id,
+    actorUsername: user.username,
+    action: 'sin_revealed',
+    targetType: 'driver',
+    targetId: id,
+    station: driver.station,
+    ip,
+    dataKey: c.env.DATA_KEY,
+  });
+
+  return c.html(
+    <Layout title="Driver SIN" user={user} activePath="/drivers">
+      <div class="mx-auto max-w-md">
+        <Card title={`SIN · ${driver.name}`} subtitle="This reveal has been logged.">
+          <div class="rounded-xl border border-brand-200 bg-brand-50 p-4 text-center font-mono text-2xl font-extrabold tracking-widest text-brand-900">
+            {plaintextSin}
+          </div>
+          <div class="mt-4">
+            <SecondaryButton label="Hide SIN & Return" href={`/drivers#driver-${id}`} />
+          </div>
+        </Card>
+      </div>
+    </Layout>,
+  );
+});
+
+driverRoutes.get('/drivers/:id/licence/:stage/:side', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const id = Number(c.req.param('id'));
+  const stage = c.req.param('stage');
+  const side = c.req.param('side');
+  if (!['pending', 'approved'].includes(stage) || !['front', 'back'].includes(side)) {
+    return c.text('Invalid request.', 400);
+  }
+
+  const driver = await c.env.DB.prepare('SELECT station FROM drivers WHERE id = ?')
+    .bind(id)
+    .first<{ station: Station }>();
+  if (!driver || !stationAllowed(user, driver.station)) {
+    return c.text('Access restricted to your station.', 403);
+  }
+
+  const photo = await c.env.DB.prepare(
+    'SELECT format, r2_key FROM licence_photos WHERE driver_id = ? AND stage = ? AND side = ?',
+  )
+    .bind(id, stage, side)
+    .first<{ format: string; r2_key: string }>();
+  if (!photo) return c.text('Photo unavailable.', 404);
+
+  const bytes = await unsealFromR2(c.env.FILES, photo.r2_key, `${id}/licence/${side}`, c.env.DATA_KEY);
+  if (!bytes) return c.text('Stored photo unavailable.', 404);
+
+  const preview = c.req.query('preview') === '1' && ['jpg', 'png'].includes(photo.format);
+  return new Response(bytes, {
+    headers: {
+      'Content-Type': preview ? (photo.format === 'jpg' ? 'image/jpeg' : 'image/png') : 'application/octet-stream',
+      'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="licence-${side}.${photo.format}"`,
+      'Content-Length': String(bytes.byteLength),
+    },
+  });
+});
+
+driverRoutes.get('/drivers/:id/registration/:stage', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const id = Number(c.req.param('id'));
+  const stage = c.req.param('stage');
+  if (!['pending', 'approved'].includes(stage)) return c.text('Invalid request.', 400);
+
+  const driver = await c.env.DB.prepare('SELECT station FROM drivers WHERE id = ?')
+    .bind(id)
+    .first<{ station: Station }>();
+  if (!driver || !stationAllowed(user, driver.station)) {
+    return c.text('Access restricted to your station.', 403);
+  }
+
+  const vehicle = await c.env.DB.prepare(
+    'SELECT format, r2_key FROM driver_vehicles WHERE driver_id = ? AND stage = ?',
+  )
+    .bind(id, stage)
+    .first<{ format: string | null; r2_key: string | null }>();
+  if (!vehicle?.r2_key || !vehicle.format) return c.text('Registration photo unavailable.', 404);
+
+  const bytes = await unsealFromR2(c.env.FILES, vehicle.r2_key, `${id}/registration`, c.env.DATA_KEY);
+  if (!bytes) return c.text('Stored registration unavailable.', 404);
+
+  return new Response(bytes, {
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': `attachment; filename="vehicle-registration.${vehicle.format}"`,
+      'Content-Length': String(bytes.byteLength),
+    },
+  });
+});
+
+driverRoutes.get('/drivers/:id/contracts/:sigId/pdf', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const driverId = Number(c.req.param('id'));
+  const sigId = Number(c.req.param('sigId'));
+
+  const s = await c.env.DB.prepare(
+    `SELECT cs.*, d.station
+     FROM contract_signatures cs
+     JOIN drivers d ON d.id = cs.driver_id
+     WHERE cs.id = ? AND cs.driver_id = ?`,
+  )
+    .bind(sigId, driverId)
+    .first<SignatureRow & { station: Station }>();
+
+  if (!s || !stationAllowed(user, s.station)) return c.text('Signed contract unavailable.', 404);
+
+  const bytes = await unsealFromR2(
+    c.env.FILES,
+    s.personalized_r2_key,
+    `invite-contract/${s.invite_token_hash}/${s.document_id}`,
+    c.env.DATA_KEY,
+  );
+  if (!bytes) return c.text('Signed PDF missing from storage.', 404);
+
+  if ((await sha256Hex(bytes)) !== s.document_sha256) {
+    return c.text('Signed document integrity check failed.', 500);
+  }
+
+  const cleanSigner =
+    String(s.signer_name || 'Driver')
+      .normalize('NFKC')
+      .replace(/[^\p{L}\p{N} -]/gu, ' ')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .slice(0, 80) || 'Driver';
+
+  const downloadName = `Flyvan - ${cleanSigner} - Signed Contract - ${s.id}.pdf`;
+  const encoded = encodeURIComponent(downloadName).replace(/['()*]/g, (ch) =>
+    `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+
+  return new Response(bytes, {
+    headers: {
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="Flyvan-Signed-Contract-${s.id}.pdf"; filename*=UTF-8''${encoded}`,
+      'Content-Length': String(bytes.byteLength),
+    },
+  });
+});
+
+driverRoutes.get('/drivers/:id/contracts/:sigId', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const driverId = Number(c.req.param('id'));
+  const sigId = Number(c.req.param('sigId'));
+
+  const s = await c.env.DB.prepare(
+    `SELECT cs.*, cd.title, d.station
+     FROM contract_signatures cs
+     JOIN contract_documents cd ON cd.id = cs.document_id
+     JOIN drivers d ON d.id = cs.driver_id
+     WHERE cs.id = ? AND cs.driver_id = ?`,
+  )
+    .bind(sigId, driverId)
+    .first<SignatureRow & { station: Station }>();
+
+  if (!s || !stationAllowed(user, s.station)) return c.text('Signing record unavailable.', 404);
+
+  return c.html(
+    <Layout
+      title="Contract Signing Record"
+      user={user}
+      activePath="/drivers"
+      pendingCount={c.get('pendingCount')}
+      sundayMissingVans={c.get('sundayMissingVans')}
+    >
+      <Card title={s.title} subtitle="Electronic signature audit evidence">
+        <dl class="grid gap-4 text-sm sm:grid-cols-2">
+          <div>
+            <dt class="text-xs font-semibold uppercase text-slate-500">Signed By</dt>
+            <dd class="mt-0.5 font-semibold text-slate-900">{s.signer_name}</dd>
+          </div>
+          <div>
+            <dt class="text-xs font-semibold uppercase text-slate-500">Signed At</dt>
+            <dd class="mt-0.5 text-slate-900">{formatTorontoTimestamp(s.signed_at)}</dd>
+          </div>
+          <div class="sm:col-span-2">
+            <dt class="text-xs font-semibold uppercase text-slate-500">Personalized PDF SHA-256</dt>
+            <dd class="mt-0.5 break-all font-mono text-xs text-slate-700">{s.document_sha256}</dd>
+          </div>
+          <div class="sm:col-span-2">
+            <dt class="text-xs font-semibold uppercase text-slate-500">Electronic Consent Text</dt>
+            <dd class="mt-0.5 rounded-lg bg-slate-50 p-3 text-xs text-slate-700">{s.consent_text}</dd>
+          </div>
+        </dl>
+
+        <div class="mt-5 flex flex-wrap gap-3">
+          <a
+            href={`/drivers/${driverId}/contracts/${s.id}/pdf`}
+            class="inline-flex items-center rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700"
+          >
+            Download Signed Contract PDF
+          </a>
+          <SecondaryButton label="Back to Driver" href={`/drivers#driver-${driverId}`} />
+        </div>
+      </Card>
+    </Layout>,
+  );
+});
