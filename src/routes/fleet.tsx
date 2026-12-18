@@ -64,26 +64,21 @@ fleetRoutes.get('/fleet', async (c) => {
   const today = dayNow();
   const defaultSunday = weekdayIndex(today) === 6 ? today : offsetDay(weekStart(today), -1);
 
-  const vans = user.isAdmin
-    ? (await c.env.DB.prepare('SELECT * FROM fleet ORDER BY station, name').all<FleetRow>()).results
-    : (
-        await c.env.DB.prepare('SELECT * FROM fleet WHERE station = ? ORDER BY name')
+  const [vansRes, ownedVansRes, mileageAllRes, repairsAllRes] = await Promise.all([
+    user.isAdmin
+      ? c.env.DB.prepare('SELECT * FROM fleet ORDER BY station, name').all<FleetRow>()
+      : c.env.DB.prepare('SELECT * FROM fleet WHERE station = ? ORDER BY name')
           .bind(user.station)
-          .all<FleetRow>()
-      ).results;
-
-  const ownedVans = user.isAdmin
-    ? (
-        await c.env.DB.prepare(
+          .all<FleetRow>(),
+    user.isAdmin
+      ? c.env.DB.prepare(
           `SELECT d.id AS driver_id, d.name, d.station, dv.make, dv.model, dv.year, dv.plate
            FROM driver_vehicles dv
            JOIN drivers d ON d.id = dv.driver_id
            WHERE dv.stage = 'approved' AND dv.choice = 'own'
            ORDER BY d.station, d.name`,
         ).all<OwnedVanRow>()
-      ).results
-    : (
-        await c.env.DB.prepare(
+      : c.env.DB.prepare(
           `SELECT d.id AS driver_id, d.name, d.station, dv.make, dv.model, dv.year, dv.plate
            FROM driver_vehicles dv
            JOIN drivers d ON d.id = dv.driver_id
@@ -91,37 +86,99 @@ fleetRoutes.get('/fleet', async (c) => {
            ORDER BY d.name`,
         )
           .bind(user.station)
-          .all<OwnedVanRow>()
-      ).results;
+          .all<OwnedVanRow>(),
+    user.isAdmin
+      ? c.env.DB.prepare(
+          `SELECT fm.van_id, fm.day, fm.odometer
+           FROM (
+             SELECT van_id, day, odometer, ROW_NUMBER() OVER (PARTITION BY van_id ORDER BY day DESC) AS rn
+             FROM fleet_mileage
+           ) fm
+           WHERE fm.rn <= 12
+           ORDER BY fm.van_id, fm.day DESC`,
+        ).all<MileageRow & { van_id: number }>()
+      : c.env.DB.prepare(
+          `SELECT fm.van_id, fm.day, fm.odometer
+           FROM (
+             SELECT m.van_id, m.day, m.odometer, ROW_NUMBER() OVER (PARTITION BY m.van_id ORDER BY m.day DESC) AS rn
+             FROM fleet_mileage m
+             JOIN fleet f ON f.id = m.van_id
+             WHERE f.station = ?
+           ) fm
+           WHERE fm.rn <= 12
+           ORDER BY fm.van_id, fm.day DESC`,
+        )
+          .bind(user.station)
+          .all<MileageRow & { van_id: number }>(),
+    user.isAdmin
+      ? c.env.DB.prepare(
+          `SELECT fr.van_id, fr.day, fr.kind, fr.odometer, fr.notes
+           FROM (
+             SELECT van_id, day, kind, odometer, notes, ROW_NUMBER() OVER (PARTITION BY van_id ORDER BY day DESC, id DESC) AS rn
+             FROM fleet_repairs
+           ) fr
+           WHERE fr.rn <= 12
+           ORDER BY fr.van_id, fr.day DESC`,
+        ).all<RepairRow & { van_id: number }>()
+      : c.env.DB.prepare(
+          `SELECT fr.van_id, fr.day, fr.kind, fr.odometer, fr.notes
+           FROM (
+             SELECT r.van_id, r.day, r.kind, r.odometer, r.notes, ROW_NUMBER() OVER (PARTITION BY r.van_id ORDER BY r.day DESC, r.id DESC) AS rn
+             FROM fleet_repairs r
+             JOIN fleet f ON f.id = r.van_id
+             WHERE f.station = ?
+           ) fr
+           WHERE fr.rn <= 12
+           ORDER BY fr.van_id, fr.day DESC`,
+        )
+          .bind(user.station)
+          .all<RepairRow & { van_id: number }>(),
+  ]);
 
-  const vanDetails = await Promise.all(
-    vans.map(async (v) => {
-      const [mileageRes, repairsRes] = await Promise.all([
-        c.env.DB.prepare('SELECT day, odometer FROM fleet_mileage WHERE van_id = ? ORDER BY day DESC LIMIT 12')
-          .bind(v.id)
-          .all<MileageRow>(),
-        c.env.DB.prepare('SELECT day, kind, odometer, notes FROM fleet_repairs WHERE van_id = ? ORDER BY day DESC, id DESC LIMIT 12')
-          .bind(v.id)
-          .all<RepairRow>(),
-      ]);
-      const latestMileage = mileageRes.results[0] ?? null;
-      const lastOil = repairsRes.results.find((r) => r.kind === 'Oil change') ?? null;
-      const baseline = lastOil?.odometer ?? v.oil_change_km;
-      const distance =
-        latestMileage && baseline !== null && baseline !== undefined ? latestMileage.odometer - baseline : null;
-      const missingSunday =
-        v.ownership === 'Company' && weekdayIndex(today) === 6 && !mileageRes.results.some((m) => m.day === today);
+  const vans = vansRes.results;
+  const ownedVans = ownedVansRes.results;
 
-      return {
-        van: v,
-        mileage: mileageRes.results,
-        repairs: repairsRes.results,
-        latestMileage,
-        distance,
-        missingSunday,
-      };
-    }),
-  );
+  const mileageByVan = new Map<number, MileageRow[]>();
+  for (const m of mileageAllRes.results) {
+    let list = mileageByVan.get(m.van_id);
+    if (!list) {
+      list = [];
+      mileageByVan.set(m.van_id, list);
+    }
+    list.push({ day: m.day, odometer: m.odometer });
+  }
+
+  const repairsByVan = new Map<number, RepairRow[]>();
+  for (const r of repairsAllRes.results) {
+    let list = repairsByVan.get(r.van_id);
+    if (!list) {
+      list = [];
+      repairsByVan.set(r.van_id, list);
+    }
+    list.push({ day: r.day, kind: r.kind, odometer: r.odometer, notes: r.notes });
+  }
+
+  const isSunday = weekdayIndex(today) === 6;
+  const vanDetails = vans.map((v) => {
+    const mileage = mileageByVan.get(v.id) ?? [];
+    const repairs = repairsByVan.get(v.id) ?? [];
+    const latestMileage = mileage[0] ?? null;
+    const lastOil = repairs.find((r) => r.kind === 'Oil change') ?? null;
+    const baseline = lastOil?.odometer ?? v.oil_change_km;
+    const distance =
+      latestMileage && baseline !== null && baseline !== undefined ? latestMileage.odometer - baseline : null;
+    const missingSunday =
+      v.ownership === 'Company' && isSunday && !mileage.some((m) => m.day === today);
+
+    return {
+      van: v,
+      mileage,
+      repairs,
+      latestMileage,
+      distance,
+      missingSunday,
+    };
+  });
 
   const error = c.req.query('error');
   const success = c.req.query('success');

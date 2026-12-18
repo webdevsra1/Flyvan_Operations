@@ -70,6 +70,39 @@ interface RouteEventRow {
   recipient_van_name: string | null;
 }
 
+async function loadCurrentReviews(
+  db: D1Database,
+  days: [string, string],
+  station: Station,
+): Promise<[DispatchReviewRow | null, DispatchReviewRow | null]> {
+  const [reviewsRes, routeCountsRes, eventCountsRes] = await Promise.all([
+    db.prepare('SELECT * FROM dispatch_reviews WHERE station = ? AND day IN (?, ?)')
+      .bind(station, days[0], days[1])
+      .all<DispatchReviewRow>(),
+    db.prepare('SELECT day, COUNT(*) AS n FROM routes WHERE station = ? AND day IN (?, ?) GROUP BY day')
+      .bind(station, days[0], days[1])
+      .all<{ day: string; n: number }>(),
+    db.prepare('SELECT day, COUNT(*) AS n FROM route_events WHERE station = ? AND day IN (?, ?) GROUP BY day')
+      .bind(station, days[0], days[1])
+      .all<{ day: string; n: number }>(),
+  ]);
+
+  const routeMap = new Map(routeCountsRes.results.map((r) => [r.day, Number(r.n)]));
+  const eventMap = new Map(eventCountsRes.results.map((r) => [r.day, Number(r.n)]));
+  const reviewMap = new Map(reviewsRes.results.map((r) => [r.day, r]));
+
+  const resolve = (day: string): DispatchReviewRow | null => {
+    const rev = reviewMap.get(day);
+    if (!rev) return null;
+    if (rev.route_count !== (routeMap.get(day) ?? 0) || rev.event_count !== (eventMap.get(day) ?? 0)) {
+      return null;
+    }
+    return rev;
+  };
+
+  return [resolve(days[0]), resolve(days[1])];
+}
+
 async function isReviewCurrent(db: D1Database, day: string, station: Station): Promise<DispatchReviewRow | null> {
   const [review, routeCount, eventCount] = await Promise.all([
     db.prepare('SELECT * FROM dispatch_reviews WHERE day = ? AND station = ?').bind(day, station).first<DispatchReviewRow>(),
@@ -165,8 +198,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
     assignedRes,
     eventsRes,
     plansRes,
-    prevReview,
-    currReview,
+    [prevReview, currReview],
   ] = await Promise.all([
     c.env.DB.prepare('SELECT id, name, ownership FROM fleet WHERE station = ? ORDER BY name')
       .bind(station)
@@ -204,8 +236,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
     c.env.DB.prepare('SELECT * FROM route_plans WHERE day = ? AND station = ? ORDER BY route')
       .bind(date, station)
       .all<RoutePlanRow>(),
-    isReviewCurrent(c.env.DB, yesterday, station),
-    isReviewCurrent(c.env.DB, date, station),
+    loadCurrentReviews(c.env.DB, [yesterday, date], station),
   ]);
 
   const plans = [...plansRes.results];

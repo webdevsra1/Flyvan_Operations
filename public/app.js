@@ -148,6 +148,7 @@
     alertDialog.querySelector('a')?.addEventListener('click', () => markSeen(currentAlertKey));
 
     const pollOnboarding = async () => {
+      if (document.visibilityState === 'hidden') return;
       try {
         const res = await fetch('/api/onboarding-count', { cache: 'no-store' });
         if (!res.ok) return;
@@ -179,6 +180,9 @@
 
     pollOnboarding();
     setInterval(pollOnboarding, 30000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') pollOnboarding();
+    });
   }
 
   // Sunday fleet mileage reminder dialog

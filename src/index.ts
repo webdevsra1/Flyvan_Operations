@@ -77,7 +77,16 @@ app.use('*', async (c, next) => {
       return c.redirect('/account/password?forced=1');
     }
 
-    if (user && url.pathname !== '/api/onboarding-count') {
+    const skipBadges =
+      url.pathname.startsWith('/api/') ||
+      url.pathname === '/logout' ||
+      url.pathname.endsWith('.csv') ||
+      url.pathname.endsWith('/pdf') ||
+      url.pathname.includes('/licence/') ||
+      url.pathname.includes('/registration') ||
+      (c.req.method !== 'GET' && !url.pathname.endsWith('/sin') && url.pathname !== '/dispatch/import');
+
+    if (user && !skipBadges) {
       const today = dayNow();
       const [pendingRow, missingRes] = await Promise.all([
         user.isAdmin

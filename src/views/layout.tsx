@@ -64,6 +64,8 @@ export function Layout({
                 alt="Flyvan Express — We Connect"
                 width={145}
                 height={40}
+                decoding="async"
+                loading="eager"
                 class="h-10 w-auto shrink-0 object-contain"
               />
             </a>

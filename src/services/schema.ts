@@ -13,12 +13,24 @@ function splitStatements(sql: string): string[] {
     .filter(Boolean);
 }
 
+const schemaReadyCache = new WeakMap<D1Database, Promise<void>>();
+
 export async function ensureSchema(db: D1Database): Promise<void> {
-  try {
-    await db.prepare('SELECT 1 FROM users LIMIT 1').first();
-    return;
-  } catch {
-    const statements = splitStatements(migrationSql);
-    await db.batch(statements.map((stmt) => db.prepare(stmt)));
-  }
+  const cached = schemaReadyCache.get(db);
+  if (cached) return cached;
+
+  const initPromise = (async () => {
+    try {
+      await db.prepare('SELECT 1 FROM users LIMIT 1').first();
+    } catch {
+      const statements = splitStatements(migrationSql);
+      await db.batch(statements.map((stmt) => db.prepare(stmt)));
+    }
+  })().catch((err) => {
+    schemaReadyCache.delete(db);
+    throw err;
+  });
+
+  schemaReadyCache.set(db, initPromise);
+  return initPromise;
 }

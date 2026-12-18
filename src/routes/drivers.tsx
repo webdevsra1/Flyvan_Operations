@@ -103,31 +103,91 @@ interface DriverDetailsBundle {
   signatures: SignatureRow[];
 }
 
-async function loadDriverBundle(db: D1Database, driverId: number): Promise<DriverDetailsBundle> {
-  const [submission, vehicles, photos, signatures] = await Promise.all([
-    db.prepare('SELECT * FROM submissions WHERE driver_id = ?').bind(driverId).first<SubmissionRow>(),
-    db.prepare('SELECT * FROM driver_vehicles WHERE driver_id = ?').bind(driverId).all<VehicleRow>(),
-    db.prepare('SELECT * FROM licence_photos WHERE driver_id = ? ORDER BY side DESC').bind(driverId).all<LicenceRow>(),
-    db
-      .prepare(
-        `SELECT cs.*, cd.title
-         FROM contract_signatures cs
-         JOIN contract_documents cd ON cd.id = cs.document_id
-         WHERE cs.driver_id = ?
-         ORDER BY cs.signed_at DESC, cs.id DESC`,
-      )
-      .bind(driverId)
-      .all<SignatureRow>(),
+async function loadDriverBundles(
+  db: D1Database,
+  user: AuthUser,
+  driverIds: number[],
+): Promise<Map<number, DriverDetailsBundle>> {
+  const result = new Map<number, DriverDetailsBundle>();
+  if (driverIds.length === 0) return result;
+
+  const [submissionsRes, vehiclesRes, photosRes, signaturesRes] = await Promise.all([
+    user.isAdmin
+      ? db.prepare('SELECT * FROM submissions').all<SubmissionRow>()
+      : db
+          .prepare('SELECT s.* FROM submissions s JOIN drivers d ON d.id = s.driver_id WHERE d.station = ?')
+          .bind(user.station)
+          .all<SubmissionRow>(),
+    user.isAdmin
+      ? db.prepare('SELECT * FROM driver_vehicles').all<VehicleRow>()
+      : db
+          .prepare('SELECT dv.* FROM driver_vehicles dv JOIN drivers d ON d.id = dv.driver_id WHERE d.station = ?')
+          .bind(user.station)
+          .all<VehicleRow>(),
+    user.isAdmin
+      ? db.prepare('SELECT * FROM licence_photos ORDER BY side DESC').all<LicenceRow>()
+      : db
+          .prepare(
+            'SELECT lp.* FROM licence_photos lp JOIN drivers d ON d.id = lp.driver_id WHERE d.station = ? ORDER BY lp.side DESC',
+          )
+          .bind(user.station)
+          .all<LicenceRow>(),
+    user.isAdmin
+      ? db
+          .prepare(
+            `SELECT cs.*, cd.title
+             FROM contract_signatures cs
+             JOIN contract_documents cd ON cd.id = cs.document_id
+             ORDER BY cs.signed_at DESC, cs.id DESC`,
+          )
+          .all<SignatureRow>()
+      : db
+          .prepare(
+            `SELECT cs.*, cd.title
+             FROM contract_signatures cs
+             JOIN contract_documents cd ON cd.id = cs.document_id
+             JOIN drivers d ON d.id = cs.driver_id
+             WHERE d.station = ?
+             ORDER BY cs.signed_at DESC, cs.id DESC`,
+          )
+          .bind(user.station)
+          .all<SignatureRow>(),
   ]);
 
-  return {
-    submission: submission ?? null,
-    approvedVehicle: vehicles.results.find((v) => v.stage === 'approved') ?? null,
-    pendingVehicle: vehicles.results.find((v) => v.stage === 'pending') ?? null,
-    approvedPhotos: photos.results.filter((p) => p.stage === 'approved'),
-    pendingPhotos: photos.results.filter((p) => p.stage === 'pending'),
-    signatures: signatures.results,
-  };
+  const wanted = new Set(driverIds);
+  for (const id of driverIds) {
+    result.set(id, {
+      submission: null,
+      approvedVehicle: null,
+      pendingVehicle: null,
+      approvedPhotos: [],
+      pendingPhotos: [],
+      signatures: [],
+    });
+  }
+
+  for (const s of submissionsRes.results) {
+    if (!wanted.has(s.driver_id)) continue;
+    result.get(s.driver_id)!.submission = s;
+  }
+  for (const v of vehiclesRes.results) {
+    if (!wanted.has(v.driver_id)) continue;
+    const bundle = result.get(v.driver_id)!;
+    if (v.stage === 'approved') bundle.approvedVehicle = v;
+    else if (v.stage === 'pending') bundle.pendingVehicle = v;
+  }
+  for (const p of photosRes.results) {
+    if (!wanted.has(p.driver_id)) continue;
+    const bundle = result.get(p.driver_id)!;
+    if (p.stage === 'approved') bundle.approvedPhotos.push(p);
+    else if (p.stage === 'pending') bundle.pendingPhotos.push(p);
+  }
+  for (const sig of signaturesRes.results) {
+    if (!wanted.has(sig.driver_id)) continue;
+    result.get(sig.driver_id)!.signatures.push(sig);
+  }
+
+  return result;
 }
 
 function computeMissingFields(d: DriverRow, bundle: DriverDetailsBundle): string[] {
@@ -516,14 +576,57 @@ driverRoutes.get('/drivers', async (c) => {
     : 'All';
   const search = (c.req.query('q') ?? '').trim().slice(0, 80).toLowerCase();
 
-  const allDrivers = user.isAdmin
-    ? (await c.env.DB.prepare('SELECT * FROM drivers ORDER BY station, name').all<DriverRow>()).results
-    : (
-        await c.env.DB.prepare('SELECT * FROM drivers WHERE station = ? ORDER BY name')
+  const [
+    allDriversRes,
+    generalContractsRes,
+    rentalDoc,
+    submissionsRes,
+    vehiclesRes,
+    photosRes,
+    signaturesRes,
+  ] = await Promise.all([
+    user.isAdmin
+      ? c.env.DB.prepare('SELECT * FROM drivers ORDER BY station, name').all<DriverRow>()
+      : c.env.DB.prepare('SELECT * FROM drivers WHERE station = ? ORDER BY name')
           .bind(user.station)
-          .all<DriverRow>()
-      ).results;
+          .all<DriverRow>(),
+    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'general' ORDER BY id").all<ActiveContractRow>(),
+    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'rental' ORDER BY id DESC LIMIT 1").first<ActiveContractRow>(),
+    user.isAdmin
+      ? c.env.DB.prepare('SELECT * FROM submissions').all<SubmissionRow>()
+      : c.env.DB.prepare('SELECT s.* FROM submissions s JOIN drivers d ON d.id = s.driver_id WHERE d.station = ?')
+          .bind(user.station)
+          .all<SubmissionRow>(),
+    user.isAdmin
+      ? c.env.DB.prepare('SELECT * FROM driver_vehicles').all<VehicleRow>()
+      : c.env.DB.prepare('SELECT dv.* FROM driver_vehicles dv JOIN drivers d ON d.id = dv.driver_id WHERE d.station = ?')
+          .bind(user.station)
+          .all<VehicleRow>(),
+    user.isAdmin
+      ? c.env.DB.prepare('SELECT * FROM licence_photos ORDER BY side DESC').all<LicenceRow>()
+      : c.env.DB.prepare('SELECT lp.* FROM licence_photos lp JOIN drivers d ON d.id = lp.driver_id WHERE d.station = ? ORDER BY lp.side DESC')
+          .bind(user.station)
+          .all<LicenceRow>(),
+    user.isAdmin
+      ? c.env.DB.prepare(
+          `SELECT cs.*, cd.title
+           FROM contract_signatures cs
+           JOIN contract_documents cd ON cd.id = cs.document_id
+           ORDER BY cs.signed_at DESC, cs.id DESC`,
+        ).all<SignatureRow>()
+      : c.env.DB.prepare(
+          `SELECT cs.*, cd.title
+           FROM contract_signatures cs
+           JOIN contract_documents cd ON cd.id = cs.document_id
+           JOIN drivers d ON d.id = cs.driver_id
+           WHERE d.station = ?
+           ORDER BY cs.signed_at DESC, cs.id DESC`,
+        )
+          .bind(user.station)
+          .all<SignatureRow>(),
+  ]);
 
+  const allDrivers = allDriversRes.results;
   const filtered = allDrivers.filter(
     (d) =>
       (stationFilter === 'All' || d.station === stationFilter) &&
@@ -534,12 +637,46 @@ driverRoutes.get('/drivers', async (c) => {
         )),
   );
 
-  const [generalContractsRes, rentalDoc] = await Promise.all([
-    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'general' ORDER BY id").all<ActiveContractRow>(),
-    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'rental' ORDER BY id DESC LIMIT 1").first<ActiveContractRow>(),
-  ]);
+  const subByDriver = new Map<number, SubmissionRow>();
+  for (const s of submissionsRes.results) subByDriver.set(s.driver_id, s);
 
-  const bundles = await Promise.all(filtered.map((d) => loadDriverBundle(c.env.DB, d.id)));
+  const approvedVehicleByDriver = new Map<number, VehicleRow>();
+  const pendingVehicleByDriver = new Map<number, VehicleRow>();
+  for (const v of vehiclesRes.results) {
+    if (v.stage === 'approved') approvedVehicleByDriver.set(v.driver_id, v);
+    else if (v.stage === 'pending') pendingVehicleByDriver.set(v.driver_id, v);
+  }
+
+  const approvedPhotosByDriver = new Map<number, LicenceRow[]>();
+  const pendingPhotosByDriver = new Map<number, LicenceRow[]>();
+  for (const p of photosRes.results) {
+    const map = p.stage === 'approved' ? approvedPhotosByDriver : pendingPhotosByDriver;
+    let list = map.get(p.driver_id);
+    if (!list) {
+      list = [];
+      map.set(p.driver_id, list);
+    }
+    list.push(p);
+  }
+
+  const sigsByDriver = new Map<number, SignatureRow[]>();
+  for (const sig of signaturesRes.results) {
+    let list = sigsByDriver.get(sig.driver_id);
+    if (!list) {
+      list = [];
+      sigsByDriver.set(sig.driver_id, list);
+    }
+    list.push(sig);
+  }
+
+  const bundles: DriverDetailsBundle[] = filtered.map((d) => ({
+    submission: subByDriver.get(d.id) ?? null,
+    approvedVehicle: approvedVehicleByDriver.get(d.id) ?? null,
+    pendingVehicle: pendingVehicleByDriver.get(d.id) ?? null,
+    approvedPhotos: approvedPhotosByDriver.get(d.id) ?? [],
+    pendingPhotos: pendingPhotosByDriver.get(d.id) ?? [],
+    signatures: sigsByDriver.get(d.id) ?? [],
+  }));
   const error = c.req.query('error');
   const success = c.req.query('success');
 
@@ -687,18 +824,16 @@ driverRoutes.get('/onboarding', async (c) => {
   if (!user) return c.redirect('/login');
 
   const pendingOnly = c.req.query('pending') === '1';
-  const drivers = user.isAdmin
-    ? (
-        await c.env.DB.prepare(
+  const [driversRes, generalContractsRes, rentalDoc] = await Promise.all([
+    user.isAdmin
+      ? c.env.DB.prepare(
           `SELECT d.*
            FROM drivers d
            LEFT JOIN submissions s ON s.driver_id = d.id
            ${pendingOnly ? 'WHERE s.id IS NOT NULL' : ''}
            ORDER BY (s.id IS NULL), s.id DESC, d.name`,
         ).all<DriverRow>()
-      ).results
-    : (
-        await c.env.DB.prepare(
+      : c.env.DB.prepare(
           `SELECT d.*
            FROM drivers d
            LEFT JOIN submissions s ON s.driver_id = d.id
@@ -706,15 +841,18 @@ driverRoutes.get('/onboarding', async (c) => {
            ORDER BY (s.id IS NULL), s.id DESC, d.name`,
         )
           .bind(user.station)
-          .all<DriverRow>()
-      ).results;
-
-  const [generalContractsRes, rentalDoc] = await Promise.all([
+          .all<DriverRow>(),
     c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'general' ORDER BY id").all<ActiveContractRow>(),
     c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'rental' ORDER BY id DESC LIMIT 1").first<ActiveContractRow>(),
   ]);
 
-  const bundles = await Promise.all(drivers.map((d) => loadDriverBundle(c.env.DB, d.id)));
+  const drivers = driversRes.results;
+  const loadedBundles = await loadDriverBundles(
+    c.env.DB,
+    user,
+    drivers.map((d) => d.id),
+  );
+  const bundles = drivers.map((d) => loadedBundles.get(d.id)!);
   const error = c.req.query('error');
   const success = c.req.query('success');
 

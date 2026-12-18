@@ -47,26 +47,58 @@ availabilityRoutes.get('/availability', async (c) => {
   const visibleStations = user.isAdmin ? [...STATIONS] : [user.station!];
 
   const [tomorrowAvailRes, savedRes, activeDriversRes] = await Promise.all([
-    c.env.DB.prepare(
-      `SELECT a.station, d.name
-       FROM availability a
-       JOIN drivers d ON d.id = a.driver_id
-       WHERE a.day = ? AND a.status = 'Available' AND d.status = 'Active'
-       ORDER BY d.name`,
-    )
-      .bind(tomorrow)
-      .all<{ station: Station; name: string }>(),
-    c.env.DB.prepare(
-      'SELECT day, station, driver_id, status FROM availability WHERE day BETWEEN ? AND ? ORDER BY day, station',
-    )
-      .bind(days[0], days[6])
-      .all<AvailabilityRow>(),
-    c.env.DB.prepare("SELECT id, name, station FROM drivers WHERE status = 'Active' ORDER BY name").all<ActiveDriverRow>(),
+    user.isAdmin
+      ? c.env.DB.prepare(
+          `SELECT a.station, d.name
+           FROM availability a
+           JOIN drivers d ON d.id = a.driver_id
+           WHERE a.day = ? AND a.status = 'Available' AND d.status = 'Active'
+           ORDER BY d.name`,
+        )
+          .bind(tomorrow)
+          .all<{ station: Station; name: string }>()
+      : c.env.DB.prepare(
+          `SELECT a.station, d.name
+           FROM availability a
+           JOIN drivers d ON d.id = a.driver_id
+           WHERE a.day = ? AND a.station = ? AND a.status = 'Available' AND d.status = 'Active'
+           ORDER BY d.name`,
+        )
+          .bind(tomorrow, user.station)
+          .all<{ station: Station; name: string }>(),
+    user.isAdmin
+      ? c.env.DB.prepare(
+          'SELECT day, station, driver_id, status FROM availability WHERE day BETWEEN ? AND ? ORDER BY day, station',
+        )
+          .bind(days[0], days[6])
+          .all<AvailabilityRow>()
+      : c.env.DB.prepare(
+          'SELECT day, station, driver_id, status FROM availability WHERE day BETWEEN ? AND ? AND station = ? ORDER BY day',
+        )
+          .bind(days[0], days[6], user.station)
+          .all<AvailabilityRow>(),
+    user.isAdmin
+      ? c.env.DB.prepare("SELECT id, name, station FROM drivers WHERE status = 'Active' ORDER BY name").all<ActiveDriverRow>()
+      : c.env.DB.prepare("SELECT id, name, station FROM drivers WHERE status = 'Active' AND station = ? ORDER BY name")
+          .bind(user.station)
+          .all<ActiveDriverRow>(),
   ]);
 
-  const tomorrowAvailable = tomorrowAvailRes.results.filter((r) => stationAllowed(user, r.station));
-  const drivers = activeDriversRes.results.filter((d) => stationAllowed(user, d.station));
+  const tomorrowAvailable = tomorrowAvailRes.results;
+  const drivers = activeDriversRes.results;
   const saved = savedRes.results;
+
+  const statusByKey = new Map<string, string>();
+  const savedStationsByDriver = new Map<number, Set<Station>>();
+  for (const r of saved) {
+    statusByKey.set(`${r.driver_id}|${r.station}|${r.day}`, r.status);
+    let stations = savedStationsByDriver.get(r.driver_id);
+    if (!stations) {
+      stations = new Set();
+      savedStationsByDriver.set(r.driver_id, stations);
+    }
+    stations.add(r.station);
+  }
 
   const summary = [
     `Flyvan availability · ${tomorrow}`,
@@ -127,18 +159,15 @@ availabilityRoutes.get('/availability', async (c) => {
         <div class="space-y-6">
           {visibleStations.map((st) => {
             const stationDrivers = drivers.filter(
-              (d) => d.station === st || saved.some((r) => r.driver_id === d.id && r.station === st),
+              (d) => d.station === st || savedStationsByDriver.get(d.id)?.has(st),
             );
-            const dayTotals = days.map(
-              (d) =>
-                saved.filter(
-                  (r) =>
-                    r.day === d &&
-                    r.station === st &&
-                    r.status === 'Available' &&
-                    stationDrivers.some((drv) => drv.id === r.driver_id),
-                ).length,
-            );
+            const dayTotals = days.map((d) => {
+              let total = 0;
+              for (const drv of stationDrivers) {
+                if (statusByKey.get(`${drv.id}|${st}|${d}`) === 'Available') total++;
+              }
+              return total;
+            });
 
             return (
               <div class="space-y-3">
@@ -171,9 +200,7 @@ availabilityRoutes.get('/availability', async (c) => {
                         </div>
                         <div class="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
                           {days.map((d) => {
-                            const current =
-                              saved.find((r) => r.driver_id === drv.id && r.station === st && r.day === d)?.status ??
-                              'Unconfirmed';
+                            const current = statusByKey.get(`${drv.id}|${st}|${d}`) ?? 'Unconfirmed';
                             return (
                               <label class="block text-xs">
                                 <span class="mb-1 block font-semibold text-slate-600">{shortDayLabel(d)}</span>
