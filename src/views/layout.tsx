@@ -50,22 +50,21 @@ export function Layout({
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <title>{`${title} · Flyvan Express`}</title>
-        <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+        <link rel="icon" type="image/png" href="/favicon.png" />
+        <link rel="apple-touch-icon" href="/favicon.png" />
         <link rel="stylesheet" href="/styles.css" />
       </head>
       <body class="min-h-screen flex flex-col bg-[#f6f4fb] text-slate-900">
         <header class="bg-brand-600 text-white shadow-md no-print">
           <div class="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
-            <a href="/" class="flex items-center gap-3 group">
-              <span class="flex h-10 w-12 items-center justify-center rounded-xl bg-brand-700 font-black italic tracking-tighter text-2xl text-accent-500 shadow-inner ring-1 ring-white/15">
-                FV
-              </span>
-              <span class="leading-tight">
-                <span class="block text-base font-extrabold tracking-wider">FLYVAN EXPRESS</span>
-                <span class="block text-[11px] font-medium uppercase tracking-[0.22em] text-brand-100">
-                  Operations Platform
-                </span>
-              </span>
+            <a href="/" class="flex items-center gap-3 group" aria-label="Flyvan Express Operations home">
+              <img
+                src="/logo.png"
+                alt="Flyvan Express — We Connect"
+                width={145}
+                height={40}
+                class="h-10 w-auto shrink-0 object-contain"
+              />
             </a>
 
             {user && (

@@ -28,6 +28,7 @@
   },
   "vars": {
     "APP_NAME": "Flyvan Express",
+    "BILL_TO_ADDRESS": "1285 Lotus Street, Ottawa, ON",
     "DEFAULT_TIMEZONE": "America/Toronto"
   },
   "d1_databases": [
