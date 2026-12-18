@@ -52,6 +52,7 @@ export function Layout({
         <title>{`${title} · Flyvan Express`}</title>
         <link rel="icon" type="image/png" href="/favicon.png" />
         <link rel="apple-touch-icon" href="/favicon.png" />
+        <script src="/theme.js"></script>
         <link rel="stylesheet" href="/styles.css" />
       </head>
       <body class="min-h-screen flex flex-col bg-[#f6f4fb] text-slate-900">
@@ -67,39 +68,86 @@ export function Layout({
               />
             </a>
 
-            {user && (
-              <div class="flex items-center gap-2 sm:gap-3">
-                <div class="hidden text-right sm:block">
-                  <div class="text-sm font-semibold">{user.fullName}</div>
-                  <div class="text-xs text-brand-100">
-                    {user.isAdmin ? 'Admin · All stations' : `Supervisor · ${user.station}`}
+            <div class="flex items-center gap-2 sm:gap-3">
+              <button
+                type="button"
+                data-theme-toggle
+                aria-pressed="false"
+                aria-label="Switch to dark mode"
+                title="Switch to dark mode"
+                class="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-white/25 cursor-pointer"
+              >
+                <svg
+                  class="h-4 w-4 shrink-0 dark:hidden"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+                </svg>
+                <svg
+                  class="hidden h-4 w-4 shrink-0 dark:inline"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2" />
+                  <path d="M12 20v2" />
+                  <path d="m4.93 4.93 1.41 1.41" />
+                  <path d="m17.66 17.66 1.41 1.41" />
+                  <path d="M2 12h2" />
+                  <path d="M20 12h2" />
+                  <path d="m6.34 17.66-1.41 1.41" />
+                  <path d="m19.07 4.93-1.41 1.41" />
+                </svg>
+                <span data-theme-label class="hidden sm:inline">
+                  Dark
+                </span>
+              </button>
+
+              {user && (
+                <>
+                  <div class="hidden text-right sm:block">
+                    <div class="text-sm font-semibold">{user.fullName}</div>
+                    <div class="text-xs text-brand-100">
+                      {user.isAdmin ? 'Admin · All stations' : `Supervisor · ${user.station}`}
+                    </div>
                   </div>
-                </div>
-                <a
-                  href="/account/password"
-                  class="hidden rounded-lg bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/20 sm:inline-flex"
-                >
-                  Password
-                </a>
-                <form method="post" action="/logout" class="hidden sm:block">
-                  <button
-                    type="submit"
-                    class="rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25 cursor-pointer"
+                  <a
+                    href="/account/password"
+                    class="hidden rounded-lg bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/20 sm:inline-flex"
                   >
-                    Sign out
+                    Password
+                  </a>
+                  <form method="post" action="/logout" class="hidden sm:block">
+                    <button
+                      type="submit"
+                      class="rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25 cursor-pointer"
+                    >
+                      Sign out
+                    </button>
+                  </form>
+                  <button
+                    type="button"
+                    data-menu-toggle
+                    aria-expanded="false"
+                    aria-controls="mobile-nav"
+                    class="inline-flex items-center rounded-lg bg-white/15 px-3 py-2 text-xs font-semibold text-white lg:hidden cursor-pointer"
+                  >
+                    Menu
                   </button>
-                </form>
-                <button
-                  type="button"
-                  data-menu-toggle
-                  aria-expanded="false"
-                  aria-controls="mobile-nav"
-                  class="inline-flex items-center rounded-lg bg-white/15 px-3 py-2 text-xs font-semibold text-white lg:hidden cursor-pointer"
-                >
-                  Menu
-                </button>
-              </div>
-            )}
+                </>
+              )}
+            </div>
           </div>
 
           {user && (

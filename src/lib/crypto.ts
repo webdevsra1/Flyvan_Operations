@@ -49,10 +49,11 @@ export async function verifyPassword(password: string, saltHex: string, expected
 }
 
 export function assertValidDataKey(keyHex: string | undefined): string {
-  if (!keyHex || !/^[a-f0-9]{64}$/i.test(keyHex)) {
+  const normalized = keyHex?.trim();
+  if (!normalized || !/^[a-f0-9]{64}$/i.test(normalized)) {
     throw new Error('DATA_KEY must be a 64-character hexadecimal string.');
   }
-  return keyHex;
+  return normalized;
 }
 
 async function importAesKey(keyHex: string, usage: Array<'encrypt' | 'decrypt'>): Promise<CryptoKey> {

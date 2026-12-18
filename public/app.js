@@ -1,4 +1,44 @@
 (() => {
+  // Dark / Light mode toggle
+  const themeButtons = document.querySelectorAll('[data-theme-toggle]');
+  const syncThemeButtons = () => {
+    const isDark = document.documentElement.classList.contains('dark');
+    for (const btn of themeButtons) {
+      btn.setAttribute('aria-pressed', String(isDark));
+      btn.setAttribute('aria-label', isDark ? 'Switch to light mode' : 'Switch to dark mode');
+      btn.setAttribute('title', isDark ? 'Switch to light mode' : 'Switch to dark mode');
+      const label = btn.querySelector('[data-theme-label]');
+      if (label) label.textContent = isDark ? 'Light' : 'Dark';
+    }
+  };
+  if (themeButtons.length) {
+    syncThemeButtons();
+    for (const btn of themeButtons) {
+      btn.addEventListener('click', () => {
+        const nextDark = !document.documentElement.classList.contains('dark');
+        document.documentElement.classList.toggle('dark', nextDark);
+        try {
+          localStorage.setItem('flyvan-theme', nextDark ? 'dark' : 'light');
+        } catch {}
+        syncThemeButtons();
+      });
+    }
+  }
+  if (typeof window.matchMedia === 'function') {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSchemeChange = (e) => {
+      try {
+        if (!localStorage.getItem('flyvan-theme')) {
+          document.documentElement.classList.toggle('dark', e.matches);
+          syncThemeButtons();
+        }
+      } catch {}
+    };
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onSchemeChange);
+    }
+  }
+
   // Mobile nav drawer toggle
   const menuBtn = document.querySelector('[data-menu-toggle]');
   const mobileNav = document.getElementById('mobile-nav');
