@@ -34,6 +34,7 @@
     {
       "binding": "DB",
       "database_name": "flyvan-operations-db",
+      "database_id": "ef529ebb-0a1d-4453-bd66-20d46cff1227",
       "migrations_dir": "migrations"
     }
   ],
