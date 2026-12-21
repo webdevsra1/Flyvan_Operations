@@ -195,6 +195,8 @@ dispatchRoutes.get('/dispatch', async (c) => {
   const [
     vansRes,
     driversRes,
+    otherAvailRes,
+    otherRoutesRes,
     assignedRes,
     eventsRes,
     plansRes,
@@ -204,14 +206,25 @@ dispatchRoutes.get('/dispatch', async (c) => {
       .bind(station)
       .all<{ id: number; name: string; ownership: string }>(),
     c.env.DB.prepare(
-      `SELECT d.id, d.name, d.driver_code, COALESCE(a.status, 'Unconfirmed') AS availability
+      `SELECT d.id, d.name, d.driver_code, d.station AS home_station, COALESCE(a.status, 'Unconfirmed') AS availability
        FROM drivers d
        LEFT JOIN availability a ON a.driver_id = d.id AND a.day = ? AND a.station = ?
-       WHERE d.status = 'Active' AND d.station = ?
+       WHERE d.status = 'Active'
+         AND (d.station = ? OR a.status = 'Available')
        ORDER BY d.name`,
     )
       .bind(date, station, station)
-      .all<{ id: number; name: string; driver_code: string; availability: string }>(),
+      .all<{ id: number; name: string; driver_code: string; home_station: Station; availability: string }>(),
+    c.env.DB.prepare(
+      "SELECT driver_id, station FROM availability WHERE day = ? AND station != ? AND status = 'Available'",
+    )
+      .bind(date, station)
+      .all<{ driver_id: number; station: Station }>(),
+    c.env.DB.prepare(
+      'SELECT driver_id, station, route FROM routes WHERE day = ? AND station != ?',
+    )
+      .bind(date, station)
+      .all<{ driver_id: number; station: Station; route: string }>(),
     c.env.DB.prepare(
       `SELECT r.*, d.name AS driver_name, d.driver_code, f.name AS van_name
        FROM routes r
@@ -238,6 +251,27 @@ dispatchRoutes.get('/dispatch', async (c) => {
       .all<RoutePlanRow>(),
     loadCurrentReviews(c.env.DB, [yesterday, date], station),
   ]);
+
+  const otherAvailByDriver = new Map(otherAvailRes.results.map((r) => [r.driver_id, r.station]));
+  const otherRouteByDriver = new Map(otherRoutesRes.results.map((r) => [r.driver_id, r]));
+  const driverOptionLabel = (d: {
+    id: number;
+    name: string;
+    driver_code: string;
+    home_station: Station;
+    availability: string;
+  }) => {
+    const codePart = d.driver_code ? ` (${d.driver_code})` : '';
+    const originPart = d.home_station !== station ? ` · from ${d.home_station}` : '';
+    const otherRoute = otherRouteByDriver.get(d.id);
+    const otherAvail = otherAvailByDriver.get(d.id);
+    const conflictPart = otherRoute
+      ? ` · Booked at ${otherRoute.station} (${routeDisplayNumber(otherRoute.route)})`
+      : otherAvail
+        ? ` · Booked at ${otherAvail}`
+        : '';
+    return `${d.name}${codePart} · ${d.availability}${originPart}${conflictPart}`;
+  };
 
   const plans = [...plansRes.results];
   for (const r of assignedRes.results) {
@@ -389,9 +423,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
                   <select name="driver_id">
                     <option value="unassigned">Unassigned</option>
                     {driversRes.results.map((d) => (
-                      <option value={String(d.id)}>
-                        {d.name} {d.driver_code ? `(${d.driver_code})` : ''} · {d.availability}
-                      </option>
+                      <option value={String(d.id)}>{driverOptionLabel(d)}</option>
                     ))}
                   </select>
                 </Field>
@@ -470,7 +502,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
                           <option value="unassigned" selected={!assignment}>Unassigned</option>
                           {driversRes.results.map((d) => (
                             <option value={String(d.id)} selected={assignment?.driver_id === d.id}>
-                              {d.name} {d.driver_code ? `(${d.driver_code})` : ''} · {d.availability}
+                              {driverOptionLabel(d)}
                             </option>
                           ))}
                           {assignment && !driversRes.results.some((d) => d.id === assignment.driver_id) && (
@@ -598,7 +630,10 @@ dispatchRoutes.get('/dispatch', async (c) => {
                 <select name="recipient_id">
                   <option value="">Select receiving driver</option>
                   {driversRes.results.map((d) => (
-                    <option value={String(d.id)}>{d.name}</option>
+                    <option value={String(d.id)}>
+                      {d.name}
+                      {d.home_station !== station ? ` · from ${d.home_station}` : ''}
+                    </option>
                   ))}
                 </select>
               </Field>
@@ -864,12 +899,63 @@ dispatchRoutes.post('/dispatch', async (c) => {
 
   if (driverId !== null) {
     const validDriver = await c.env.DB.prepare(
-      "SELECT id FROM drivers WHERE id = ? AND station = ? AND status = 'Active'",
+      `SELECT d.id, d.name, d.station
+       FROM drivers d
+       LEFT JOIN availability a ON a.driver_id = d.id AND a.day = ? AND a.station = ?
+       WHERE d.id = ? AND d.status = 'Active'
+         AND (d.station = ? OR a.status = 'Available')`,
     )
-      .bind(driverId, station)
-      .first();
+      .bind(day, station, driverId, station)
+      .first<{ id: number; name: string; station: Station }>();
     if (!validDriver || (vanRaw !== 'own' && !van)) {
-      return c.redirect(dispatchUrl(day, station, '&error=' + encodeURIComponent('Select an active driver and valid van at this station.')));
+      return c.redirect(
+        dispatchUrl(
+          day,
+          station,
+          '&error=' +
+            encodeURIComponent(
+              'Select an active driver available at this station (use Availability → Quick Single-Day Update to pull a driver from another station) and a valid van.',
+            ),
+        ),
+      );
+    }
+
+    const [otherRoute, otherAvail] = await Promise.all([
+      c.env.DB.prepare(
+        'SELECT station, route FROM routes WHERE day = ? AND driver_id = ? AND station != ? LIMIT 1',
+      )
+        .bind(day, driverId, station)
+        .first<{ station: Station; route: string }>(),
+      c.env.DB.prepare(
+        "SELECT station FROM availability WHERE day = ? AND driver_id = ? AND station != ? AND status = 'Available' LIMIT 1",
+      )
+        .bind(day, driverId, station)
+        .first<{ station: Station }>(),
+    ]);
+
+    if (otherRoute) {
+      return c.redirect(
+        dispatchUrl(
+          day,
+          station,
+          '&error=' +
+            encodeURIComponent(
+              `${validDriver.name} is already assigned route ${routeDisplayNumber(otherRoute.route)} at ${otherRoute.station} on ${day}.`,
+            ),
+        ),
+      );
+    }
+    if (otherAvail) {
+      return c.redirect(
+        dispatchUrl(
+          day,
+          station,
+          '&error=' +
+            encodeURIComponent(
+              `${validDriver.name} is marked Available at ${otherAvail.station} on ${day}. Use Availability → Quick Single-Day Update to move them to ${station} first.`,
+            ),
+        ),
+      );
     }
   }
 
@@ -1000,13 +1086,35 @@ dispatchRoutes.post('/dispatch/event', async (c) => {
     }
 
     const recipientDriver = await c.env.DB.prepare(
-      "SELECT id FROM drivers WHERE id = ? AND station = ? AND status = 'Active'",
+      `SELECT d.id, d.name
+       FROM drivers d
+       LEFT JOIN availability a ON a.driver_id = d.id AND a.day = ? AND a.station = ?
+       WHERE d.id = ? AND d.status = 'Active'
+         AND (d.station = ? OR a.status = 'Available')`,
     )
-      .bind(recipientId, station)
-      .first();
+      .bind(day, station, recipientId, station)
+      .first<{ id: number; name: string }>();
 
     if (!recipientDriver || recipientId === assigned.driver_id) {
-      return c.redirect(dispatchUrl(day, station, '&error=' + encodeURIComponent('Choose a different active driver at this station to receive the split.')));
+      return c.redirect(dispatchUrl(day, station, '&error=' + encodeURIComponent('Choose a different active driver available at this station to receive the split.')));
+    }
+
+    const otherRoute = await c.env.DB.prepare(
+      'SELECT station, route FROM routes WHERE day = ? AND driver_id = ? AND station != ? LIMIT 1',
+    )
+      .bind(day, recipientId, station)
+      .first<{ station: Station; route: string }>();
+    if (otherRoute) {
+      return c.redirect(
+        dispatchUrl(
+          day,
+          station,
+          '&error=' +
+            encodeURIComponent(
+              `${recipientDriver.name} is already assigned route ${routeDisplayNumber(otherRoute.route)} at ${otherRoute.station} on ${day}.`,
+            ),
+        ),
+      );
     }
 
     if (vanChoice !== 'own') {

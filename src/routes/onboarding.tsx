@@ -121,12 +121,16 @@ onboardingRoutes.get('/onboard/:token/contracts/:docId', async (c) => {
   );
   if (!bytes) return c.text('Contract file unavailable.', 404);
 
+  const isDownload = c.req.query('download') === '1';
+
   return new Response(bytes, {
     headers: {
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `inline; filename="flyvan-contract-${docId}.pdf"`,
+      'Content-Disposition': `${isDownload ? 'attachment' : 'inline'}; filename="flyvan-contract-${docId}.pdf"`,
       'Content-Length': String(bytes.byteLength),
-      'X-Frame-Options': 'DENY',
+      'Cache-Control': 'private, must-revalidate',
+      'Content-Security-Policy': "frame-ancestors 'none'",
+      'X-Content-Type-Options': 'nosniff',
     },
   });
 });
@@ -500,14 +504,22 @@ function renderOnboardingForm(
                   <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <strong class="text-sm text-slate-900">{d.title}</strong>
-                      <a
-                        href={`/onboard/${rawToken}/contracts/${d.id}`}
-                        target="_blank"
-                        rel="noopener"
-                        class="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-50"
-                      >
-                        Open PDF in new tab
-                      </a>
+                      <div class="flex flex-wrap items-center gap-2">
+                        <a
+                          href={`/onboard/${rawToken}/contracts/${d.id}`}
+                          target="_blank"
+                          rel="noopener"
+                          class="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
+                        >
+                          Open PDF
+                        </a>
+                        <a
+                          href={`/onboard/${rawToken}/contracts/${d.id}?download=1`}
+                          class="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-50"
+                        >
+                          Download PDF
+                        </a>
+                      </div>
                     </div>
                     <label class="mt-3 flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
                       <input
@@ -532,14 +544,22 @@ function renderOnboardingForm(
                       <div class="rounded-lg border border-brand-200 bg-white p-3.5">
                         <div class="flex flex-wrap items-center justify-between gap-2">
                           <strong class="text-sm text-slate-900">{d.title}</strong>
-                          <a
-                            href={`/onboard/${rawToken}/contracts/${d.id}`}
-                            target="_blank"
-                            rel="noopener"
-                            class="rounded-lg bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-100"
-                          >
-                            Open PDF in new tab
-                          </a>
+                          <div class="flex flex-wrap items-center gap-2">
+                            <a
+                              href={`/onboard/${rawToken}/contracts/${d.id}`}
+                              target="_blank"
+                              rel="noopener"
+                              class="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
+                            >
+                              Open PDF
+                            </a>
+                            <a
+                              href={`/onboard/${rawToken}/contracts/${d.id}?download=1`}
+                              class="rounded-lg bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-100"
+                            >
+                              Download PDF
+                            </a>
+                          </div>
                         </div>
                         <label class="mt-3 flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
                           <input

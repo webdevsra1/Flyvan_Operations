@@ -70,18 +70,25 @@ userRoutes.get('/users', async (c) => {
             <input name="username" type="text" required minlength={3} maxlength={40} autocomplete="off" />
           </Field>
           <Field label="Role" required>
-            <select name="role">
+            <select name="role" data-role-select>
               <option value="supervisor">Station Supervisor</option>
               <option value="admin">Administrator (All Stations)</option>
             </select>
           </Field>
-          <Field label="Station (Supervisors)" hint="Ignored for Administrators">
-            <select name="station">
-              {STATIONS.map((s) => (
-                <option value={s}>{s}</option>
-              ))}
-            </select>
-          </Field>
+          <div data-role-station>
+            <Field label="Station" required>
+              <select name="station" required>
+                {STATIONS.map((s) => (
+                  <option value={s}>{s}</option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          <div data-role-all-stations class="hidden flex items-end">
+            <div class="w-full rounded-lg border border-brand-200 bg-brand-50 px-3 py-2 text-xs font-semibold text-brand-700">
+              Access: All stations (Ottawa &amp; Pembroke)
+            </div>
+          </div>
           <Field label="Initial Password" hint="Optional: leave empty to auto-generate">
             <input name="password" type="password" minlength={10} maxlength={128} autocomplete="new-password" />
           </Field>
@@ -117,18 +124,25 @@ userRoutes.get('/users', async (c) => {
                     <input name="full_name" type="text" required maxlength={100} value={u.full_name} />
                   </Field>
                   <Field label="Role" className="w-36">
-                    <select name="role">
+                    <select name="role" data-role-select>
                       <option value="supervisor" selected={u.role === 'supervisor'}>Supervisor</option>
                       <option value="admin" selected={u.role === 'admin'}>Admin</option>
                     </select>
                   </Field>
-                  <Field label="Station" className="w-32">
-                    <select name="station">
-                      {STATIONS.map((s) => (
-                        <option value={s} selected={u.station === s}>{s}</option>
-                      ))}
-                    </select>
-                  </Field>
+                  <div data-role-station class={u.role === 'admin' ? 'hidden w-32' : 'w-32'}>
+                    <Field label="Station" required>
+                      <select name="station" required={u.role !== 'admin'}>
+                        {STATIONS.map((s) => (
+                          <option value={s} selected={u.station === s}>{s}</option>
+                        ))}
+                      </select>
+                    </Field>
+                  </div>
+                  <div data-role-all-stations class={u.role === 'admin' ? 'w-32' : 'hidden w-32'}>
+                    <div class="rounded-lg border border-brand-200 bg-brand-50 px-2.5 py-2 text-center text-xs font-semibold text-brand-700">
+                      All stations
+                    </div>
+                  </div>
                   <Field label="Status" className="w-28">
                     <select name="active">
                       <option value="1" selected={u.active === 1}>Active</option>
@@ -185,7 +199,7 @@ userRoutes.post('/users', async (c) => {
   const fullName = String(body.full_name ?? '').trim();
   const rawUsername = String(body.username ?? '').trim();
   const role = String(body.role ?? 'supervisor') as UserRole;
-  const stationRaw = String(body.station ?? 'Ottawa') as Station;
+  const stationRaw = String(body.station ?? '') as Station;
   const customPassword = String(body.password ?? '');
   const mustChange = body.must_change_password === 'yes';
 
@@ -290,7 +304,7 @@ userRoutes.post('/users/:id/update', async (c) => {
   const body = await c.req.parseBody();
   const fullName = String(body.full_name ?? '').trim();
   const role = String(body.role ?? 'supervisor') as UserRole;
-  const stationRaw = String(body.station ?? 'Ottawa') as Station;
+  const stationRaw = String(body.station ?? '') as Station;
   const active = String(body.active ?? '1') === '1' ? 1 : 0;
 
   if (!fullName || fullName.length > 100 || !['admin', 'supervisor'].includes(role)) {

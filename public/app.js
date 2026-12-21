@@ -311,6 +311,26 @@
     });
   }
 
+  // Toggle Station selector based on Admin vs Supervisor role on /users
+  for (const roleSelect of document.querySelectorAll('select[data-role-select]')) {
+    const form = roleSelect.closest('form');
+    if (!form) continue;
+    const stationWrap = form.querySelector('[data-role-station]');
+    const allStationsNote = form.querySelector('[data-role-all-stations]');
+    const stationSelect = stationWrap?.querySelector('select[name="station"]');
+    const syncRoleUi = () => {
+      const isAdmin = roleSelect.value === 'admin';
+      if (stationWrap) stationWrap.classList.toggle('hidden', isAdmin);
+      if (allStationsNote) allStationsNote.classList.toggle('hidden', !isAdmin);
+      if (stationSelect) {
+        stationSelect.required = !isAdmin;
+        stationSelect.disabled = isAdmin;
+      }
+    };
+    roleSelect.addEventListener('change', syncRoleUi);
+    syncRoleUi();
+  }
+
   // Dispatch split toggle (only show split fields when kind === 'Split')
   const eventKind = document.getElementById('dispatch-event-kind');
   const splitFields = document.getElementById('dispatch-split-fields');

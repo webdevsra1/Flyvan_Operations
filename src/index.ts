@@ -26,12 +26,16 @@ app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
   const secure = isSecureOrigin(url);
 
-  c.header('Cache-Control', 'no-store');
+  const isInlinePdf = /^\/onboard\/[^/]+\/contracts\/\d+$/.test(url.pathname);
+
+  c.header('Cache-Control', isInlinePdf ? 'private, must-revalidate' : 'no-store');
   c.header('Referrer-Policy', 'strict-origin');
   c.header('X-Content-Type-Options', 'nosniff');
   c.header(
     'Content-Security-Policy',
-    "default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    isInlinePdf
+      ? "frame-ancestors 'none'"
+      : "default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   );
   if (secure) {
     c.header('Strict-Transport-Security', 'max-age=31536000');

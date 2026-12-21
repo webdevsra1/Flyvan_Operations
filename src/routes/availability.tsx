@@ -4,14 +4,16 @@ import {
   STATIONS,
   dayNow,
   offsetDay,
+  routeDisplayNumber,
   shortDayLabel,
   validDay,
   weekStart,
   type Station,
 } from '../lib/constants';
-import { stationAllowed, type AppVariables } from '../services/auth';
+import { getClientIp, stationAllowed, type AppVariables } from '../services/auth';
+import { recordAudit } from '../services/audit';
 import { Layout } from '../views/layout';
-import { Alert, Card, Field, PrimaryButton, SecondaryButton, StatCard } from '../views/ui';
+import { Alert, Badge, Card, Field, PrimaryButton, SecondaryButton, StatCard } from '../views/ui';
 
 export const availabilityRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
@@ -46,7 +48,7 @@ availabilityRoutes.get('/availability', async (c) => {
   const tomorrow = offsetDay(today, 1);
   const visibleStations = user.isAdmin ? [...STATIONS] : [user.station!];
 
-  const [tomorrowAvailRes, savedRes, activeDriversRes] = await Promise.all([
+  const [tomorrowAvailRes, savedRes, assignedWeekRes, activeDriversRes] = await Promise.all([
     user.isAdmin
       ? c.env.DB.prepare(
           `SELECT a.station, d.name
@@ -66,22 +68,17 @@ availabilityRoutes.get('/availability', async (c) => {
         )
           .bind(tomorrow, user.station)
           .all<{ station: Station; name: string }>(),
-    user.isAdmin
-      ? c.env.DB.prepare(
-          'SELECT day, station, driver_id, status FROM availability WHERE day BETWEEN ? AND ? ORDER BY day, station',
-        )
-          .bind(days[0], days[6])
-          .all<AvailabilityRow>()
-      : c.env.DB.prepare(
-          'SELECT day, station, driver_id, status FROM availability WHERE day BETWEEN ? AND ? AND station = ? ORDER BY day',
-        )
-          .bind(days[0], days[6], user.station)
-          .all<AvailabilityRow>(),
-    user.isAdmin
-      ? c.env.DB.prepare("SELECT id, name, station FROM drivers WHERE status = 'Active' ORDER BY name").all<ActiveDriverRow>()
-      : c.env.DB.prepare("SELECT id, name, station FROM drivers WHERE status = 'Active' AND station = ? ORDER BY name")
-          .bind(user.station)
-          .all<ActiveDriverRow>(),
+    c.env.DB.prepare(
+      'SELECT day, station, driver_id, status FROM availability WHERE day BETWEEN ? AND ? ORDER BY day, station',
+    )
+      .bind(days[0], days[6])
+      .all<AvailabilityRow>(),
+    c.env.DB.prepare(
+      'SELECT day, station, driver_id, route FROM routes WHERE day BETWEEN ? AND ?',
+    )
+      .bind(days[0], days[6])
+      .all<{ day: string; station: Station; driver_id: number; route: string }>(),
+    c.env.DB.prepare("SELECT id, name, station FROM drivers WHERE status = 'Active' ORDER BY name").all<ActiveDriverRow>(),
   ]);
 
   const tomorrowAvailable = tomorrowAvailRes.results;
@@ -98,6 +95,11 @@ availabilityRoutes.get('/availability', async (c) => {
       savedStationsByDriver.set(r.driver_id, stations);
     }
     stations.add(r.station);
+  }
+
+  const assignedByKey = new Map<string, string>();
+  for (const r of assignedWeekRes.results) {
+    assignedByKey.set(`${r.driver_id}|${r.station}|${r.day}`, r.route);
   }
 
   const summary = [
@@ -194,13 +196,25 @@ availabilityRoutes.get('/availability', async (c) => {
                         <input type="hidden" name="driver_id" value={String(drv.id)} />
                         <input type="hidden" name="station" value={st} />
                         <input type="hidden" name="week" value={start} />
-                        <div class="mb-2 flex items-center justify-between gap-2">
-                          <strong class="text-sm text-slate-900">{drv.name}</strong>
+                        <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <strong class="text-sm text-slate-900">{drv.name}</strong>
+                            {drv.station !== st && <Badge text={`from ${drv.station}`} tone="blue" />}
+                          </div>
                           <PrimaryButton label="Save Week" className="!px-3 !py-1.5 !text-xs" />
                         </div>
                         <div class="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
                           {days.map((d) => {
                             const current = statusByKey.get(`${drv.id}|${st}|${d}`) ?? 'Unconfirmed';
+                            const otherBookedStation = STATIONS.find(
+                              (other) =>
+                                other !== st &&
+                                (statusByKey.get(`${drv.id}|${other}|${d}`) === 'Available' ||
+                                  assignedByKey.has(`${drv.id}|${other}|${d}`)),
+                            );
+                            const otherRoute = otherBookedStation
+                              ? assignedByKey.get(`${drv.id}|${otherBookedStation}|${d}`)
+                              : undefined;
                             return (
                               <label class="block text-xs">
                                 <span class="mb-1 block font-semibold text-slate-600">{shortDayLabel(d)}</span>
@@ -211,6 +225,12 @@ availabilityRoutes.get('/availability', async (c) => {
                                     </option>
                                   ))}
                                 </select>
+                                {otherBookedStation && (
+                                  <span class="mt-1 block text-[10px] font-semibold text-amber-700">
+                                    Booked at {otherBookedStation}
+                                    {otherRoute ? ` (${routeDisplayNumber(otherRoute)})` : ''}
+                                  </span>
+                                )}
                               </label>
                             );
                           })}
@@ -225,7 +245,10 @@ availabilityRoutes.get('/availability', async (c) => {
         </div>
       </Card>
 
-      <Card title="Quick Single-Day Update">
+      <Card
+        title="Quick Single-Day Update"
+        subtitle="Override a driver's schedule for one day — including pulling a driver from the other station. Marking a driver Available here automatically sets them Unavailable at the other station on that date."
+      >
         <form method="post" action="/availability" class="grid gap-3 sm:grid-cols-5">
           <Field label="Date" required>
             <select name="date">
@@ -281,13 +304,13 @@ availabilityRoutes.post('/availability', async (c) => {
   }
 
   const activeDriver = await c.env.DB.prepare(
-    "SELECT id FROM drivers WHERE id = ? AND station = ? AND status = 'Active'",
+    "SELECT id, name, station FROM drivers WHERE id = ? AND status = 'Active'",
   )
-    .bind(driverId, station)
-    .first();
+    .bind(driverId)
+    .first<ActiveDriverRow>();
 
   if (!activeDriver) {
-    return c.redirect('/availability?error=' + encodeURIComponent('Select an active driver at this station.'));
+    return c.redirect('/availability?error=' + encodeURIComponent('Select an active driver.'));
   }
 
   const now = new Date().toISOString();
@@ -299,6 +322,55 @@ availabilityRoutes.post('/availability', async (c) => {
     const dates = Array.from({ length: 7 }, (_, i) => offsetDay(week, i));
     if (dates.some((d) => !AVAILABILITY_STATUSES.includes(String(body[d] ?? '') as (typeof AVAILABILITY_STATUSES)[number]))) {
       return c.redirect('/availability?error=' + encodeURIComponent('Invalid availability selection.'));
+    }
+
+    if (activeDriver.station !== station) {
+      const hasSavedAtStation = await c.env.DB.prepare(
+        'SELECT 1 FROM availability WHERE driver_id = ? AND station = ? AND day BETWEEN ? AND ? LIMIT 1',
+      )
+        .bind(driverId, station, dates[0], dates[6])
+        .first();
+      if (!hasSavedAtStation) {
+        return c.redirect(
+          `/availability?day=${week}&error=${encodeURIComponent('Use Quick Single-Day Update to pull a driver from another station for a specific day.')}`,
+        );
+      }
+    }
+
+    // Prevent double-booking a driver as Available at two stations on the same day
+    const requestedAvailableDays = dates.filter((d) => String(body[d]) === 'Available');
+    if (requestedAvailableDays.length > 0) {
+      const [otherAvailRes, otherRoutesRes] = await Promise.all([
+        c.env.DB.prepare(
+          "SELECT day, station FROM availability WHERE driver_id = ? AND station != ? AND status = 'Available' AND day BETWEEN ? AND ?",
+        )
+          .bind(driverId, station, dates[0], dates[6])
+          .all<{ day: string; station: Station }>(),
+        c.env.DB.prepare(
+          'SELECT day, station, route FROM routes WHERE driver_id = ? AND station != ? AND day BETWEEN ? AND ?',
+        )
+          .bind(driverId, station, dates[0], dates[6])
+          .all<{ day: string; station: Station; route: string }>(),
+      ]);
+
+      for (const d of requestedAvailableDays) {
+        const routeConflict = otherRoutesRes.results.find((r) => r.day === d);
+        if (routeConflict) {
+          return c.redirect(
+            `/availability?day=${week}&error=${encodeURIComponent(
+              `${activeDriver.name} is already assigned route ${routeDisplayNumber(routeConflict.route)} at ${routeConflict.station} on ${d}. Unassign that route before changing their station.`,
+            )}`,
+          );
+        }
+        const availConflict = otherAvailRes.results.find((a) => a.day === d);
+        if (availConflict) {
+          return c.redirect(
+            `/availability?day=${week}&error=${encodeURIComponent(
+              `${activeDriver.name} is already marked Available at ${availConflict.station} on ${d}. Use Quick Single-Day Update to override that day.`,
+            )}`,
+          );
+        }
+      }
     }
 
     await c.env.DB.batch(
@@ -320,6 +392,79 @@ availabilityRoutes.post('/availability', async (c) => {
     !AVAILABILITY_STATUSES.includes(singleStatus as (typeof AVAILABILITY_STATUSES)[number])
   ) {
     return c.redirect('/availability?error=' + encodeURIComponent('Invalid date or status.'));
+  }
+
+  let overriddenStations: Station[] = [];
+  if (singleStatus === 'Available') {
+    const [otherRoute, otherAvailRes] = await Promise.all([
+      c.env.DB.prepare(
+        'SELECT station, route FROM routes WHERE day = ? AND driver_id = ? AND station != ? LIMIT 1',
+      )
+        .bind(singleDate, driverId, station)
+        .first<{ station: Station; route: string }>(),
+      c.env.DB.prepare(
+        'SELECT station, status FROM availability WHERE day = ? AND driver_id = ? AND station != ?',
+      )
+        .bind(singleDate, driverId, station)
+        .all<{ station: Station; status: string }>(),
+    ]);
+
+    if (otherRoute) {
+      return c.redirect(
+        `/availability?day=${singleDate}&error=${encodeURIComponent(
+          `${activeDriver.name} is already assigned route ${routeDisplayNumber(otherRoute.route)} at ${otherRoute.station} on ${singleDate}. Unassign that route before moving them to ${station}.`,
+        )}`,
+      );
+    }
+
+    const otherStationsToBlock = STATIONS.filter(
+      (s) => s !== station && (activeDriver.station === s || otherAvailRes.results.some((r) => r.station === s)),
+    );
+    overriddenStations = otherAvailRes.results
+      .filter((r) => r.status === 'Available')
+      .map((r) => r.station);
+
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO availability (day, station, driver_id, status, updated_at)
+         VALUES (?, ?, ?, 'Available', ?)
+         ON CONFLICT(day, station, driver_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
+      ).bind(singleDate, station, driverId, now),
+      ...otherStationsToBlock.map((otherSt) =>
+        c.env.DB.prepare(
+          `INSERT INTO availability (day, station, driver_id, status, updated_at)
+           VALUES (?, ?, ?, 'Unavailable', ?)
+           ON CONFLICT(day, station, driver_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
+        ).bind(singleDate, otherSt, driverId, now),
+      ),
+    ]);
+
+    if (activeDriver.station !== station || overriddenStations.length > 0) {
+      await recordAudit({
+        db: c.env.DB,
+        actorUserId: user.id,
+        actorUsername: user.username,
+        action: 'availability_override',
+        targetType: 'availability',
+        targetId: `${station}:${singleDate}:${driverId}`,
+        station,
+        details: {
+          driverName: activeDriver.name,
+          homeStation: activeDriver.station,
+          overriddenStations,
+        },
+        ip: getClientIp(c),
+        dataKey: c.env.DATA_KEY,
+      });
+    }
+
+    const msg =
+      overriddenStations.length > 0
+        ? `${activeDriver.name} marked Available at ${station} on ${singleDate} (overrode ${overriddenStations.join(', ')}).`
+        : activeDriver.station !== station
+          ? `${activeDriver.name} (from ${activeDriver.station}) marked Available at ${station} on ${singleDate}.`
+          : 'Availability saved.';
+    return c.redirect(`/availability?day=${singleDate}&success=${encodeURIComponent(msg)}`);
   }
 
   await c.env.DB.prepare(

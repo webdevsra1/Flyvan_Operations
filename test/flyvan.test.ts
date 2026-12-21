@@ -231,16 +231,26 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(identityPost.status).toBe(302);
 
     // Verify personalized PDFs contain confirmed Name, Driver ID, and Toronto date
+    // and return PDF-viewer-safe headers (no default-src 'none', no X-Frame-Options: DENY, no no-store)
     const todayText = effectiveDateToronto();
     const genPdfRes = await driverClient.request(`${invitePath}/contracts/1`);
     expect(genPdfRes.status).toBe(200);
+    expect(genPdfRes.headers.get('content-security-policy') ?? '').not.toContain("default-src 'none'");
+    expect(genPdfRes.headers.get('x-frame-options')).toBeNull();
+    expect(genPdfRes.headers.get('cache-control')).toBe('private, must-revalidate');
     const genPdfText = await extractFirstPageLayoutText(new Uint8Array(await genPdfRes.arrayBuffer()));
     expect(genPdfText).toContain('Alex Sample');
     expect(genPdfText).toContain('T1001');
     expect(genPdfText).toContain(todayText);
 
+    const genPdfDownload = await driverClient.request(`${invitePath}/contracts/1?download=1`);
+    expect(genPdfDownload.status).toBe(200);
+    expect(genPdfDownload.headers.get('content-disposition')).toContain('attachment;');
+
     const rentPdfRes = await driverClient.request(`${invitePath}/contracts/2`);
     expect(rentPdfRes.status).toBe(200);
+    expect(rentPdfRes.headers.get('content-security-policy') ?? '').not.toContain("default-src 'none'");
+    expect(rentPdfRes.headers.get('x-frame-options')).toBeNull();
     const rentPdfBytesOut = new Uint8Array(await rentPdfRes.arrayBuffer());
     const rentPdfLoaded = await PDFDocument.load(rentPdfBytesOut);
     expect(rentPdfLoaded.getPageCount()).toBe(1);
@@ -569,6 +579,110 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(csvRes.status).toBe(200);
     const csvText = await csvRes.text();
     expect(csvText).toContain('"Alex Sample","T1001","2000.00","300.00","75.00","0.00","0.00","32.50","1592.50"');
+
+    // 11. Admin user creation without station field + cross-station Quick Single-Day Update override
+    const usersHtml = await (await admin.request('/users')).text();
+    expect(usersHtml).toContain('data-role-select');
+    expect(usersHtml).toContain('data-role-station');
+    expect(usersHtml).toContain('data-role-all-stations');
+
+    const createAdminNoStation = await admin.request('/users', {
+      method: 'POST',
+      form: {
+        full_name: 'Second Admin',
+        username: 'secondadmin',
+        role: 'admin',
+        password: 'SecondAdminPassword99!',
+      },
+    });
+    expect(createAdminNoStation.status).toBe(302);
+    expect(decodeURIComponent(createAdminNoStation.headers.get('location') ?? '')).toContain('Created account for secondadmin');
+
+    // Cross-station availability override: mark driver 1 (Ottawa) Available Tue & Wed in Ottawa,
+    // then Pembroke supervisor pulls driver 1 into Pembroke for Tuesday via Quick Single-Day Update.
+    const tue = offsetDay(weekMon, 1);
+    const wed = offsetDay(weekMon, 2);
+    const ottawaWeekForm: Record<string, string> = {
+      driver_id: '1',
+      station: 'Ottawa',
+      week: weekMon,
+    };
+    for (let i = 0; i < 7; i++) {
+      ottawaWeekForm[offsetDay(weekMon, i)] = i === 1 || i === 2 ? 'Available' : 'Unconfirmed';
+    }
+    const saveOttawaWeek = await admin.request('/availability', {
+      method: 'POST',
+      form: ottawaWeekForm,
+    });
+    expect(decodeURIComponent(saveOttawaWeek.headers.get('location') ?? '')).toContain('Weekly availability saved');
+
+    // Pembroke supervisor pulls Ottawa driver 1 into Pembroke for Tuesday (overriding Ottawa Tuesday!)
+    const pullToPemb = await sup.request('/availability', {
+      method: 'POST',
+      form: {
+        date: tue,
+        station: 'Pembroke',
+        driver_id: '1',
+        availability: 'Available',
+      },
+    });
+    expect(decodeURIComponent(pullToPemb.headers.get('location') ?? '')).toContain('overrode Ottawa');
+
+    // Trying to mark driver 1 Available at Ottawa on Tuesday via Save Week must be rejected
+    const conflictWeek = await admin.request('/availability', {
+      method: 'POST',
+      form: ottawaWeekForm,
+    });
+    expect(decodeURIComponent(conflictWeek.headers.get('location') ?? '')).toContain('already marked Available at Pembroke');
+
+    // Wednesday remains Available at Ottawa; Tuesday is now Unavailable at Ottawa & Available at Pembroke
+    const pembAvailHtml = await (await sup.request(`/availability?day=${weekMon}`)).text();
+    expect(pembAvailHtml).toContain('from Ottawa');
+    expect(pembAvailHtml).toContain('Booked at Ottawa');
+
+    // Pembroke supervisor can now assign a Tuesday route in Pembroke to driver 1 (after confirming Mon)
+    await sup.request('/dispatch/confirm', {
+      method: 'POST',
+      form: { day: weekMon, station: 'Pembroke', supervisor_name: 'Pembroke Lead', confirmed: 'yes' },
+    });
+    const crossAssign = await sup.request('/dispatch', {
+      method: 'POST',
+      form: {
+        day: tue,
+        station: 'Pembroke',
+        route: 'PEMB2210',
+        wave: 'Wave 1',
+        parcels: '90',
+        duration: '5:30 hrs',
+        driver_id: '1',
+        van_id: 'own',
+      },
+    });
+    expect(decodeURIComponent(crossAssign.headers.get('location') ?? '')).toContain('Saved route PEMB2210');
+
+    // Attempting to override driver 1 back to Ottawa on Tuesday while assigned PEMB2210 is blocked
+    const blockedMove = await admin.request('/availability', {
+      method: 'POST',
+      form: {
+        date: tue,
+        station: 'Ottawa',
+        driver_id: '1',
+        availability: 'Available',
+      },
+    });
+    expect(decodeURIComponent(blockedMove.headers.get('location') ?? '')).toContain('already assigned route 2210 at Pembroke');
+
+    // Wednesday is still clear for Ottawa
+    const wedAvail = await admin.request('/availability', {
+      method: 'POST',
+      form: {
+        date: wed,
+        station: 'Ottawa',
+        driver_id: '1',
+        availability: 'Available',
+      },
+    });
+    expect(decodeURIComponent(wedAvail.headers.get('location') ?? '')).toContain('Availability saved');
 
     // Admin disables supervisor -> active supervisor session is immediately revoked
     await admin.request('/users/2/update', {
