@@ -247,10 +247,23 @@ function DriverExpandedPanel({
               <div class="rounded-xl border border-slate-200 bg-white p-3">
                 <div class="text-xs font-bold uppercase text-slate-700">Licence {p.side}</div>
                 {p.format === 'heic' ? (
-                  <p class="mt-2 text-xs text-slate-500">HEIC photo — use download below to view.</p>
+                  <>
+                    <img
+                      loading="lazy"
+                      decoding="async"
+                      data-heic-preview
+                      alt={`Driver licence ${p.side}`}
+                      src={`${prefix}/licence/approved/${p.side}?preview=1`}
+                      class="mt-2 h-36 w-full rounded-lg bg-slate-100 object-contain"
+                    />
+                    <p data-heic-fallback class="hidden mt-2 text-xs text-slate-500">
+                      HEIC photo — this browser cannot preview HEIC inline. Use Download below to view.
+                    </p>
+                  </>
                 ) : (
                   <img
                     loading="lazy"
+                    decoding="async"
                     alt={`Driver licence ${p.side}`}
                     src={`${prefix}/licence/approved/${p.side}?preview=1`}
                     class="mt-2 h-36 w-full rounded-lg bg-slate-100 object-contain"
@@ -285,7 +298,21 @@ function DriverExpandedPanel({
               </span>
               {bundle.approvedVehicle.r2_key && (
                 <div class="mt-3 flex flex-wrap items-center gap-3">
-                  {bundle.approvedVehicle.format !== 'heic' ? (
+                  {bundle.approvedVehicle.format === 'heic' ? (
+                    <>
+                      <img
+                        loading="lazy"
+                        decoding="async"
+                        data-heic-preview
+                        alt={`${d.name} vehicle registration`}
+                        src={`${prefix}/registration/approved?preview=1`}
+                        class="max-h-56 w-auto rounded-lg border border-slate-200 bg-slate-100 object-contain"
+                      />
+                      <span data-heic-fallback class="hidden text-xs text-slate-500">
+                        HEIC photo — this browser cannot preview HEIC inline. Use Download below to view.
+                      </span>
+                    </>
+                  ) : (
                     <img
                       loading="lazy"
                       decoding="async"
@@ -293,20 +320,16 @@ function DriverExpandedPanel({
                       src={`${prefix}/registration/approved?preview=1`}
                       class="max-h-56 w-auto rounded-lg border border-slate-200 bg-slate-100 object-contain"
                     />
-                  ) : (
-                    <span class="text-xs text-slate-500">HEIC photo — use download to view.</span>
                   )}
                   <div class="flex flex-wrap gap-2">
-                    {bundle.approvedVehicle.format !== 'heic' && (
-                      <a
-                        href={`${prefix}/registration/approved?preview=1`}
-                        target="_blank"
-                        rel="noopener"
-                        class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        Open Image
-                      </a>
-                    )}
+                    <a
+                      href={`${prefix}/registration/approved?preview=1`}
+                      target="_blank"
+                      rel="noopener"
+                      class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      Open Image
+                    </a>
                     <a
                       href={`${prefix}/registration/approved`}
                       class="rounded-lg border border-brand-200 bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-700 hover:bg-brand-100"
@@ -395,7 +418,21 @@ function DriverExpandedPanel({
                   </span>
                   {bundle.pendingVehicle.r2_key && (
                     <div class="mt-3 flex flex-wrap items-center gap-3">
-                      {bundle.pendingVehicle.format !== 'heic' ? (
+                      {bundle.pendingVehicle.format === 'heic' ? (
+                        <>
+                          <img
+                            loading="lazy"
+                            decoding="async"
+                            data-heic-preview
+                            alt={`${d.name} pending vehicle registration`}
+                            src={`${prefix}/registration/pending?preview=1`}
+                            class="max-h-48 w-auto rounded-lg border border-amber-200 bg-slate-100 object-contain"
+                          />
+                          <span data-heic-fallback class="hidden text-xs text-slate-500">
+                            HEIC photo — this browser cannot preview HEIC inline. Use Download below to view.
+                          </span>
+                        </>
+                      ) : (
                         <img
                           loading="lazy"
                           decoding="async"
@@ -403,20 +440,16 @@ function DriverExpandedPanel({
                           src={`${prefix}/registration/pending?preview=1`}
                           class="max-h-48 w-auto rounded-lg border border-amber-200 bg-slate-100 object-contain"
                         />
-                      ) : (
-                        <span class="text-xs text-slate-500">HEIC photo — use download to view.</span>
                       )}
                       <div class="flex flex-wrap gap-2">
-                        {bundle.pendingVehicle.format !== 'heic' && (
-                          <a
-                            href={`${prefix}/registration/pending?preview=1`}
-                            target="_blank"
-                            rel="noopener"
-                            class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                          >
-                            Open Image
-                          </a>
-                        )}
+                        <a
+                          href={`${prefix}/registration/pending?preview=1`}
+                          target="_blank"
+                          rel="noopener"
+                          class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          Open Image
+                        </a>
                         <a
                           href={`${prefix}/registration/pending`}
                           class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
@@ -436,9 +469,24 @@ function DriverExpandedPanel({
               {bundle.pendingPhotos.map((p) => (
                 <div class="rounded-lg border border-amber-200 bg-white p-3">
                   <div class="text-xs font-bold uppercase text-slate-700">Pending Licence {p.side}</div>
-                  {p.format !== 'heic' && (
+                  {p.format === 'heic' ? (
+                    <>
+                      <img
+                        loading="lazy"
+                        decoding="async"
+                        data-heic-preview
+                        alt={`Pending licence ${p.side}`}
+                        src={`${prefix}/licence/pending/${p.side}?preview=1`}
+                        class="mt-2 h-32 w-full rounded bg-slate-100 object-contain"
+                      />
+                      <p data-heic-fallback class="hidden mt-2 text-xs text-slate-500">
+                        HEIC photo — this browser cannot preview HEIC inline. Use Download below to view.
+                      </p>
+                    </>
+                  ) : (
                     <img
                       loading="lazy"
+                      decoding="async"
                       alt={`Pending licence ${p.side}`}
                       src={`${prefix}/licence/pending/${p.side}?preview=1`}
                       class="mt-2 h-32 w-full rounded bg-slate-100 object-contain"
@@ -1671,10 +1719,12 @@ driverRoutes.get('/drivers/:id/licence/:stage/:side', async (c) => {
   const bytes = await unsealFromR2(c.env.FILES, photo.r2_key, `${id}/licence/${side}`, c.env.DATA_KEY);
   if (!bytes) return c.text('Stored photo unavailable.', 404);
 
-  const preview = c.req.query('preview') === '1' && ['jpg', 'png'].includes(photo.format);
+  const preview = c.req.query('preview') === '1' && ['jpg', 'png', 'heic'].includes(photo.format);
+  const previewMime =
+    photo.format === 'jpg' ? 'image/jpeg' : photo.format === 'png' ? 'image/png' : 'image/heic';
   return new Response(bytes, {
     headers: {
-      'Content-Type': preview ? (photo.format === 'jpg' ? 'image/jpeg' : 'image/png') : 'application/octet-stream',
+      'Content-Type': preview ? previewMime : 'application/octet-stream',
       'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="licence-${side}.${photo.format}"`,
       'Content-Length': String(bytes.byteLength),
       ...(preview ? { 'Cache-Control': 'private, max-age=120' } : {}),
@@ -1707,10 +1757,12 @@ driverRoutes.get('/drivers/:id/registration/:stage', async (c) => {
   const bytes = await unsealFromR2(c.env.FILES, vehicle.r2_key, `${id}/registration`, c.env.DATA_KEY);
   if (!bytes) return c.text('Stored registration unavailable.', 404);
 
-  const preview = c.req.query('preview') === '1' && ['jpg', 'png'].includes(vehicle.format);
+  const preview = c.req.query('preview') === '1' && ['jpg', 'png', 'heic'].includes(vehicle.format);
+  const previewMime =
+    vehicle.format === 'jpg' ? 'image/jpeg' : vehicle.format === 'png' ? 'image/png' : 'image/heic';
   return new Response(bytes, {
     headers: {
-      'Content-Type': preview ? (vehicle.format === 'jpg' ? 'image/jpeg' : 'image/png') : 'application/octet-stream',
+      'Content-Type': preview ? previewMime : 'application/octet-stream',
       'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="vehicle-registration.${vehicle.format}"`,
       'Content-Length': String(bytes.byteLength),
       ...(preview ? { 'Cache-Control': 'private, max-age=120' } : {}),

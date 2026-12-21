@@ -392,7 +392,23 @@ fleetRoutes.get('/fleet', async (c) => {
                 <summary class="cursor-pointer font-semibold text-slate-900">View Registration Image &amp; Vehicle Summary</summary>
                 <div class="mt-3 flex flex-col gap-4 md:flex-row md:items-start">
                   <div class="shrink-0">
-                    {v.registration_format !== 'heic' ? (
+                    {v.registration_format === 'heic' ? (
+                      <>
+                        <a href={`/fleet/${v.id}/registration?preview=1`} target="_blank" rel="noopener" class="block">
+                          <img
+                            loading="lazy"
+                            decoding="async"
+                            data-heic-preview
+                            alt={`${v.name} registration`}
+                            src={`/fleet/${v.id}/registration?preview=1`}
+                            class="max-h-72 w-full max-w-md rounded-xl border border-slate-200 bg-slate-100 object-contain"
+                          />
+                        </a>
+                        <p data-heic-fallback class="hidden rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-500">
+                          HEIC photo — this browser cannot preview HEIC inline. Use Download Registration to view.
+                        </p>
+                      </>
+                    ) : (
                       <a href={`/fleet/${v.id}/registration?preview=1`} target="_blank" rel="noopener" class="block">
                         <img
                           loading="lazy"
@@ -402,10 +418,6 @@ fleetRoutes.get('/fleet', async (c) => {
                           class="max-h-72 w-full max-w-md rounded-xl border border-slate-200 bg-slate-100 object-contain"
                         />
                       </a>
-                    ) : (
-                      <p class="rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-500">
-                        HEIC image cannot be previewed inline in most browsers. Use Download Registration to view.
-                      </p>
                     )}
                   </div>
                   <dl class="grid flex-1 grid-cols-2 gap-3 text-xs sm:grid-cols-3">
@@ -603,7 +615,8 @@ fleetRoutes.get('/fleet', async (c) => {
             <div class="divide-y divide-slate-200 bg-white">
               {ownedVans.map((d) => {
                 const vehicleLabel = [d.year, d.make, d.model].filter(Boolean).join(' ') || '—';
-                const canPreview = Boolean(d.r2_key && d.format && ['jpg', 'png'].includes(d.format));
+                const canPreview = Boolean(d.r2_key && d.format && ['jpg', 'png', 'heic'].includes(d.format));
+                const isHeic = d.format === 'heic';
                 return (
                   <details
                     data-filter-item="fleet"
@@ -625,25 +638,31 @@ fleetRoutes.get('/fleet', async (c) => {
                       <div class="flex flex-col gap-5 md:flex-row md:items-start">
                         <div class="shrink-0 md:w-80">
                           {canPreview ? (
-                            <a
-                              href={`/drivers/${d.driver_id}/registration/approved?preview=1`}
-                              target="_blank"
-                              rel="noopener"
-                              class="block overflow-hidden rounded-xl border border-slate-200 bg-white"
-                            >
-                              <img
-                                loading="lazy"
-                                decoding="async"
-                                alt={`${d.name} vehicle registration`}
-                                src={`/drivers/${d.driver_id}/registration/approved?preview=1`}
-                                class="max-h-72 w-full object-contain bg-slate-100"
-                              />
-                            </a>
+                            <>
+                              <a
+                                href={`/drivers/${d.driver_id}/registration/approved?preview=1`}
+                                target="_blank"
+                                rel="noopener"
+                                class="block overflow-hidden rounded-xl border border-slate-200 bg-white"
+                              >
+                                <img
+                                  loading="lazy"
+                                  decoding="async"
+                                  data-heic-preview={isHeic ? '1' : undefined}
+                                  alt={`${d.name} vehicle registration`}
+                                  src={`/drivers/${d.driver_id}/registration/approved?preview=1`}
+                                  class="max-h-72 w-full object-contain bg-slate-100"
+                                />
+                              </a>
+                              {isHeic && (
+                                <div data-heic-fallback class="hidden rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-500">
+                                  HEIC photo — this browser cannot preview HEIC inline. Use Download Photo below.
+                                </div>
+                              )}
+                            </>
                           ) : (
                             <div class="rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-500">
-                              {d.r2_key
-                                ? 'HEIC photo — browsers cannot display this format inline. Use Download Photo below.'
-                                : 'No registration photo uploaded for this vehicle.'}
+                              No registration photo uploaded for this vehicle.
                             </div>
                           )}
                         </div>
@@ -917,10 +936,16 @@ fleetRoutes.get('/fleet/:id/registration', async (c) => {
   const bytes = await unsealFromR2(c.env.FILES, van.registration_r2_key, `fleet/${id}/registration`, c.env.DATA_KEY);
   if (!bytes) return c.text('Stored registration unavailable.', 404);
 
-  const preview = c.req.query('preview') === '1' && ['jpg', 'png'].includes(van.registration_format);
+  const preview = c.req.query('preview') === '1' && ['jpg', 'png', 'heic'].includes(van.registration_format);
+  const previewMime =
+    van.registration_format === 'jpg'
+      ? 'image/jpeg'
+      : van.registration_format === 'png'
+        ? 'image/png'
+        : 'image/heic';
   return new Response(bytes, {
     headers: {
-      'Content-Type': preview ? (van.registration_format === 'jpg' ? 'image/jpeg' : 'image/png') : 'application/octet-stream',
+      'Content-Type': preview ? previewMime : 'application/octet-stream',
       'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="registration.${van.registration_format}"`,
       'Content-Length': String(bytes.byteLength),
       ...(preview ? { 'Cache-Control': 'private, max-age=120' } : {}),
