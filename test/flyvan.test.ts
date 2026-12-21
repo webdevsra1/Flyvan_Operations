@@ -652,7 +652,27 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     // Wednesday remains Available at Ottawa; Tuesday is now Unavailable at Ottawa & Available at Pembroke
     const pembAvailHtml = await (await sup.request(`/availability?day=${weekMon}`)).text();
     expect(pembAvailHtml).toContain('from Ottawa');
-    expect(pembAvailHtml).toContain('Booked at Ottawa');
+    expect(pembAvailHtml).toContain('@Ottawa');
+    expect(pembAvailHtml).toContain('data-avail-search');
+    expect(pembAvailHtml).toContain('Save All (Pembroke)');
+
+    // Admin station tab filter hides the other station section
+    const ottawaOnlyAvail = await (await admin.request(`/availability?day=${weekMon}&station=Ottawa`)).text();
+    expect(ottawaOnlyAvail).toContain('Save All (Ottawa)');
+    expect(ottawaOnlyAvail).not.toContain('Save All (Pembroke)');
+
+    // Compact table batch save ("Save All") enforces conflict checks too
+    const batchConflict = await admin.request('/availability', {
+      method: 'POST',
+      form: {
+        mode: 'batch',
+        station: 'Ottawa',
+        week: weekMon,
+        driver_ids: '1',
+        ...Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`1_${offsetDay(weekMon, i)}`, i === 1 ? 'Available' : 'Unconfirmed'])),
+      },
+    });
+    expect(decodeURIComponent(batchConflict.headers.get('location') ?? '')).toContain('already marked Available at Pembroke');
 
     // Pembroke supervisor can now assign a Tuesday route in Pembroke to driver 1 (after confirming Mon)
     await sup.request('/dispatch/confirm', {
@@ -698,9 +718,10 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     });
     expect(decodeURIComponent(wedAvail.headers.get('location') ?? '')).toContain('Availability saved');
 
-    // Onboarding keeps already-approved drivers collapsed
+    // Onboarding keeps already-approved drivers collapsed and includes search/filter controls
     const onboardingHtml = await (await admin.request('/onboarding')).text();
     expect(onboardingHtml).toContain('Expand ▾');
+    expect(onboardingHtml).toContain('data-filter-search="onboard"');
 
     // Setting fleet van 1 Inactive shows Inactive badge on /fleet and hides it from /dispatch dropdown
     const deactivateVan = new FormData();
@@ -718,10 +739,15 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     const fleetAfterInactive = await (await admin.request('/fleet')).text();
     expect(fleetAfterInactive).toContain('Inactive');
     expect(fleetAfterInactive).toContain('/fleet?show=active');
+    expect(fleetAfterInactive).toContain('data-filter-search="fleet"');
     const fleetActiveOnly = await (await admin.request('/fleet?show=active')).text();
     expect(fleetActiveOnly).not.toContain('id="van-1"');
     const dispatchAfterInactive = await (await admin.request(`/dispatch?day=${weekMon}&station=Ottawa`)).text();
     expect(dispatchAfterInactive).not.toContain('Ottawa Van 1 · Company');
+    expect(dispatchAfterInactive).toContain('data-filter-search="routes"');
+
+    const invoicesFilterHtml = await (await admin.request(`/invoices?week=${weekMon}`)).text();
+    expect(invoicesFilterHtml).toContain('data-filter-search="invoices"');
 
     // Reports tag cross-station driver allocations
     const reportHtml = await (await admin.request(`/reports?view=daily&day=${tue}`)).text();

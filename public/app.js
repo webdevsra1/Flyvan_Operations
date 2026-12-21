@@ -240,6 +240,121 @@
     }
   } catch {}
 
+  // Generic client-side search + station tabs + tag filter chips (Onboarding, Fleet, Dispatch, Invoices)
+  const filterGroups = new Set(
+    Array.from(document.querySelectorAll('[data-filter-item]'))
+      .map((el) => el.getAttribute('data-filter-item'))
+      .filter(Boolean),
+  );
+  for (const group of filterGroups) {
+    const items = Array.from(document.querySelectorAll(`[data-filter-item="${group}"]`));
+    const searchInput = document.querySelector(`[data-filter-search="${group}"]`);
+    const stationBtns = Array.from(document.querySelectorAll(`[data-filter-station="${group}"]`));
+    const chipBtns = Array.from(document.querySelectorAll(`[data-filter-chip="${group}"]`));
+    const countEl = document.querySelector(`[data-filter-count="${group}"]`);
+    let activeStation = 'all';
+    let activeChip = 'all';
+
+    const applyGroup = () => {
+      const q = (searchInput?.value ?? '').trim().toLowerCase();
+      let shown = 0;
+      for (const item of items) {
+        const hay = item.getAttribute('data-search') ?? '';
+        const st = item.getAttribute('data-station') ?? '';
+        const tags = (item.getAttribute('data-tags') ?? 'all').split(/\s+/);
+        const matchText = !q || hay.includes(q);
+        const matchStation = activeStation === 'all' || st === activeStation;
+        const matchChip = activeChip === 'all' || tags.includes(activeChip);
+        const visible = matchText && matchStation && matchChip;
+        item.classList.toggle('hidden', !visible);
+        if (visible) shown++;
+      }
+      if (countEl) countEl.textContent = String(shown);
+    };
+
+    searchInput?.addEventListener('input', applyGroup);
+    for (const btn of stationBtns) {
+      btn.addEventListener('click', () => {
+        activeStation = btn.getAttribute('data-station-val') || 'all';
+        for (const b of stationBtns) {
+          const selected = b === btn;
+          b.setAttribute('aria-pressed', String(selected));
+          b.classList.toggle('bg-brand-600', selected);
+          b.classList.toggle('text-white', selected);
+          b.classList.toggle('shadow-xs', selected);
+          b.classList.toggle('text-slate-600', !selected);
+          b.classList.toggle('border-brand-600', selected);
+          b.classList.toggle('border-slate-200', !selected);
+          b.classList.toggle('bg-transparent', !selected);
+        }
+        applyGroup();
+      });
+    }
+    for (const btn of chipBtns) {
+      btn.addEventListener('click', () => {
+        activeChip = btn.getAttribute('data-chip-val') || 'all';
+        for (const b of chipBtns) {
+          const selected = b === btn;
+          b.setAttribute('aria-pressed', String(selected));
+          b.classList.toggle('border-brand-300', selected);
+          b.classList.toggle('bg-brand-50', selected);
+          b.classList.toggle('text-brand-700', selected);
+          b.classList.toggle('border-slate-200', !selected);
+          b.classList.toggle('bg-white', !selected);
+          b.classList.toggle('text-slate-600', !selected);
+        }
+        applyGroup();
+      });
+    }
+  }
+
+  // Live availability search & quick filter chips on /availability
+  const availRows = Array.from(document.querySelectorAll('[data-avail-row]'));
+  const availSearch = document.querySelector('[data-avail-search]');
+  const availChips = Array.from(document.querySelectorAll('[data-avail-chip]'));
+  const availCount = document.querySelector('[data-avail-count]');
+  if (availRows.length && (availSearch || availChips.length)) {
+    let activeChip = 'all';
+    const applyAvailFilters = () => {
+      const q = (availSearch?.value ?? '').trim().toLowerCase();
+      let shown = 0;
+      for (const row of availRows) {
+        const hay = row.getAttribute('data-search') ?? '';
+        const isUnconfirmed = row.getAttribute('data-unconfirmed') === '1';
+        const isTomorrow = row.getAttribute('data-tomorrow') === '1';
+        const isBorrowed = row.getAttribute('data-borrowed') === '1';
+        const chipMatch =
+          activeChip === 'all' ||
+          (activeChip === 'unconfirmed' && isUnconfirmed) ||
+          (activeChip === 'tomorrow' && isTomorrow) ||
+          (activeChip === 'borrowed' && isBorrowed);
+        const textMatch = !q || hay.includes(q);
+        const visible = chipMatch && textMatch;
+        row.classList.toggle('hidden', !visible);
+        if (visible) shown++;
+      }
+      if (availCount) availCount.textContent = String(shown);
+    };
+
+    availSearch?.addEventListener('input', applyAvailFilters);
+    for (const chip of availChips) {
+      chip.addEventListener('click', () => {
+        activeChip = chip.getAttribute('data-avail-chip') || 'all';
+        for (const c of availChips) {
+          const selected = c === chip;
+          c.setAttribute('aria-pressed', String(selected));
+          c.classList.toggle('border-brand-300', selected);
+          c.classList.toggle('bg-brand-50', selected);
+          c.classList.toggle('text-brand-700', selected);
+          c.classList.toggle('border-slate-200', !selected);
+          c.classList.toggle('bg-white', !selected);
+          c.classList.toggle('text-slate-600', !selected);
+        }
+        applyAvailFilters();
+      });
+    }
+  }
+
   // Live driver search & quick filter chips on /drivers
   const driverRows = Array.from(document.querySelectorAll('[data-driver-row]'));
   const driverSearch = document.querySelector('[data-driver-search]');

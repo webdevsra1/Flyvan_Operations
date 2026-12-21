@@ -462,15 +462,73 @@ dispatchRoutes.get('/dispatch', async (c) => {
         {plans.length === 0 ? (
           <p class="text-sm text-slate-500">No routes saved for {date} at {station} yet.</p>
         ) : (
-          <div class="space-y-2">
-            {plans.map((plan) => {
-              const assignment = assignedRows.find((r) => r.route === plan.route);
-              const handedOff = eventRows
-                .filter((e) => e.kind === 'Split' && e.route === plan.route)
-                .reduce((sum, e) => sum + (e.parcels ?? 0), 0);
+          <div class="space-y-3">
+            <div class="flex flex-wrap items-end justify-between gap-3 border-b border-slate-200 pb-3">
+              <Field label="Find Route or Driver" className="min-w-[220px] flex-1">
+                <input
+                  type="search"
+                  data-filter-search="routes"
+                  placeholder="Route number, wave, driver name, or van..."
+                />
+              </Field>
+              <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Route filters">
+                {[
+                  ['all', 'All'],
+                  ['unassigned', 'Unassigned'],
+                  ['assigned', 'Assigned'],
+                  ['split', 'Has Split'],
+                ].map(([key, label]) => (
+                  <button
+                    type="button"
+                    data-filter-chip="routes"
+                    data-chip-val={key}
+                    aria-pressed={key === 'all' ? 'true' : 'false'}
+                    class={`rounded-full border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                      key === 'all'
+                        ? 'border-brand-300 bg-brand-50 text-brand-700'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <span class="ml-1 text-xs text-slate-500">
+                  <strong data-filter-count="routes">{plans.length}</strong> route{plans.length === 1 ? '' : 's'}
+                </span>
+              </div>
+            </div>
 
-              return (
-                <details class="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5">
+            <div class="space-y-2">
+              {plans.map((plan) => {
+                const assignment = assignedRows.find((r) => r.route === plan.route);
+                const handedOff = eventRows
+                  .filter((e) => e.kind === 'Split' && e.route === plan.route)
+                  .reduce((sum, e) => sum + (e.parcels ?? 0), 0);
+                const tags = [
+                  'all',
+                  assignment ? 'assigned' : 'unassigned',
+                  handedOff > 0 ? 'split' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+                const searchBlob = [
+                  plan.route,
+                  routeDisplayNumber(plan.route),
+                  plan.wave,
+                  assignment?.driver_name ?? 'unassigned',
+                  assignment?.driver_code ?? '',
+                  assignment?.van_name ?? 'own van',
+                ]
+                  .join(' ')
+                  .toLowerCase();
+
+                return (
+                  <details
+                    data-filter-item="routes"
+                    data-search={searchBlob}
+                    data-tags={tags}
+                    class="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5"
+                  >
                   <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-sm">
                     <div class="flex flex-wrap items-center gap-2">
                       <strong class="font-mono text-brand-700">{routeDisplayNumber(plan.route)}</strong>
@@ -541,14 +599,20 @@ dispatchRoutes.get('/dispatch', async (c) => {
                   )}
                 </details>
               );
-            })}
+              })}
+            </div>
           </div>
         )}
       </Card>
 
       <div class="grid gap-6 lg:grid-cols-2">
         <Card title="3A. Client Group WhatsApp List" subtitle={`${assignedRows.length} assigned routes`}>
-          <textarea id="client-whatsapp-list" readonly rows={7} class="font-mono text-xs">
+          <textarea
+            id="client-whatsapp-list"
+            readonly
+            rows={Math.max(5, Math.min(24, clientRows.length + 4))}
+            class="font-mono text-xs leading-relaxed"
+          >
             {heading + clientRows.join('\n')}
           </textarea>
           <div class="mt-3 flex items-center gap-3">
@@ -558,7 +622,12 @@ dispatchRoutes.get('/dispatch', async (c) => {
         </Card>
 
         <Card title="3B. Driver Group WhatsApp List" subtitle="Includes assigned company/rental van">
-          <textarea id="driver-whatsapp-list" readonly rows={7} class="font-mono text-xs">
+          <textarea
+            id="driver-whatsapp-list"
+            readonly
+            rows={Math.max(5, Math.min(24, driverRows.length + 4))}
+            class="font-mono text-xs leading-relaxed"
+          >
             {heading + driverRows.join('\n')}
           </textarea>
           <div class="mt-3 flex items-center gap-3">

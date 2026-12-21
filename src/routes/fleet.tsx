@@ -227,8 +227,13 @@ fleetRoutes.get('/fleet', async (c) => {
       {error && <Alert message={error} tone="error" />}
       {success && <Alert message={success} tone="success" />}
 
-      <Card title="Add Company or Rental Van">
-        <form method="post" action="/fleet" enctype="multipart/form-data" class="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <details open={vans.length === 0} class="group rounded-2xl border border-slate-200/90 bg-white shadow-xs">
+        <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-5 py-4 text-base font-bold text-slate-900 hover:bg-slate-50/70">
+          <span>Add Company or Rental Van</span>
+          <span class="text-xs font-semibold text-brand-700 group-open:hidden">+ Add Van</span>
+          <span class="hidden text-xs font-semibold text-slate-500 group-open:inline">Hide Form</span>
+        </summary>
+        <form method="post" action="/fleet" enctype="multipart/form-data" class="grid items-start gap-4 border-t border-slate-200 p-5 sm:grid-cols-2 lg:grid-cols-4 sm:p-6">
           <Field label="Van Name" required>
             <input name="name" type="text" required maxlength={120} placeholder="e.g. Ottawa Van 1" />
           </Field>
@@ -274,35 +279,79 @@ fleetRoutes.get('/fleet', async (c) => {
             <PrimaryButton label="Add Fleet Van" className="w-full sm:w-auto" />
           </div>
         </form>
-      </Card>
+      </details>
 
-      {inactiveCount > 0 && (
-        <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter fleet vans by status">
-          {[
-            ['all', `All (${vanDetails.length})`],
-            ['active', `Active (${activeCount})`],
-            ['inactive', `Inactive (${inactiveCount})`],
-          ].map(([key, label]) => {
-            const active = statusFilter === key;
-            return (
-              <a
-                href={key === 'all' ? '/fleet' : `/fleet?show=${key}`}
-                class={`rounded-full border px-3 py-1 text-xs font-semibold transition ${
-                  active
-                    ? 'border-brand-300 bg-brand-50 text-brand-700'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                {label}
-              </a>
-            );
-          })}
-        </div>
+      {(vans.length > 0 || ownedVans.length > 0) && (
+        <Card>
+          <div class="flex flex-wrap items-end gap-3">
+            <Field label="Find Van or Driver" className="min-w-[220px] flex-1">
+              <input
+                type="search"
+                data-filter-search="fleet"
+                placeholder="Van name, plate, make, model, or driver name..."
+              />
+            </Field>
+            {user.isAdmin && (
+              <div class="flex flex-col gap-1.5">
+                <span class="block text-xs font-semibold uppercase tracking-wide leading-4 text-slate-700">Station</span>
+                <div class="flex h-10 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1">
+                  {(['All', ...STATIONS] as const).map((st) => (
+                    <button
+                      type="button"
+                      data-filter-station="fleet"
+                      data-station-val={st.toLowerCase()}
+                      aria-pressed={st === 'All' ? 'true' : 'false'}
+                      class={`inline-flex h-8 items-center rounded-md px-3 text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+                        st === 'All'
+                          ? 'bg-brand-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                      }`}
+                    >
+                      {st === 'All' ? 'All Stations' : st}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+          {inactiveCount > 0 && (
+            <div class="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter fleet vans by status">
+              {[
+                ['all', `All (${vanDetails.length})`],
+                ['active', `Active (${activeCount})`],
+                ['inactive', `Inactive (${inactiveCount})`],
+              ].map(([key, label]) => {
+                const active = statusFilter === key;
+                return (
+                  <a
+                    href={key === 'all' ? '/fleet' : `/fleet?show=${key}`}
+                    class={`rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                      active
+                        ? 'border-brand-300 bg-brand-50 text-brand-700'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {label}
+                  </a>
+                );
+              })}
+            </div>
+          )}
+          <p class="mt-2.5 text-xs text-slate-500">
+            Showing <strong data-filter-count="fleet">{visibleVans.length + ownedVans.length}</strong> vehicle(s) across fleet &amp; driver-owned vans.
+          </p>
+        </Card>
       )}
 
       <div class="space-y-4">
         {visibleVans.map(({ van: v, mileage, repairs, latestMileage, distance, missingSunday }) => (
-          <section id={`van-${v.id}`} class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+          <section
+            id={`van-${v.id}`}
+            data-filter-item="fleet"
+            data-station={v.station.toLowerCase()}
+            data-search={`${v.name} ${v.station} ${v.ownership} ${v.vehicle_type} ${v.make} ${v.model} ${v.plate}`.toLowerCase()}
+            class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+          >
             <div class="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <div class="flex flex-wrap items-center gap-2">
@@ -556,7 +605,12 @@ fleetRoutes.get('/fleet', async (c) => {
                 const vehicleLabel = [d.year, d.make, d.model].filter(Boolean).join(' ') || '—';
                 const canPreview = Boolean(d.r2_key && d.format && ['jpg', 'png'].includes(d.format));
                 return (
-                  <details class="group">
+                  <details
+                    data-filter-item="fleet"
+                    data-station={d.station.toLowerCase()}
+                    data-search={`${d.name} ${d.driver_code} ${d.station} ${vehicleLabel} ${d.plate ?? ''}`.toLowerCase()}
+                    class="group"
+                  >
                     <summary class="grid cursor-pointer grid-cols-1 gap-x-3 gap-y-1.5 px-4 py-3 text-sm transition hover:bg-slate-50/70 sm:grid-cols-2 md:grid-cols-[minmax(140px,1.4fr)_minmax(90px,0.8fr)_minmax(150px,1.5fr)_minmax(100px,0.9fr)_minmax(130px,1fr)] md:items-center">
                       <span class="font-semibold text-slate-900 group-open:text-brand-700">{d.name}</span>
                       <span class="text-slate-700">{d.station}</span>

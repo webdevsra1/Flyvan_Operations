@@ -312,8 +312,13 @@ financeRoutes.get('/invoices', async (c) => {
     }>()
   ).results;
 
-  const selectedId = Number(c.req.query('driver')) || drivers[0]?.id;
-  const selectedDriver = drivers.find((d) => d.id === selectedId) ?? null;
+  const stationParam = c.req.query('station') ?? '';
+  const stationFilter: 'All' | Station = STATIONS.includes(stationParam as Station)
+    ? (stationParam as Station)
+    : 'All';
+  const filteredDrivers = stationFilter === 'All' ? drivers : drivers.filter((d) => d.station === stationFilter);
+  const selectedId = Number(c.req.query('driver')) || filteredDrivers[0]?.id;
+  const selectedDriver = filteredDrivers.find((d) => d.id === selectedId) ?? drivers.find((d) => d.id === selectedId) ?? null;
 
   const [existingRes, commissionRes, weekInvoicesRes] = await c.env.DB.batch([
     selectedDriver
@@ -391,12 +396,22 @@ financeRoutes.get('/invoices', async (c) => {
 
         <Card title="Select Driver & Week to Review" subtitle={`Selected week: ${week} to ${offsetDay(week, 6)}`}>
           <form method="get" action="/invoices" class="space-y-4">
-            <Field label="Week Date (Monday auto-selected)" required>
-              <input name="week" type="date" required value={week} />
-            </Field>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <Field label="Week Date (Monday auto-selected)" required>
+                <input name="week" type="date" required value={week} />
+              </Field>
+              <Field label="Station Filter">
+                <select name="station">
+                  <option value="All" selected={stationFilter === 'All'}>All Stations</option>
+                  {STATIONS.map((s) => (
+                    <option value={s} selected={stationFilter === s}>{s}</option>
+                  ))}
+                </select>
+              </Field>
+            </div>
             <Field label="Driver" required>
               <select name="driver">
-                {drivers.map((d) => (
+                {filteredDrivers.map((d) => (
                   <option value={String(d.id)} selected={d.id === selectedDriver?.id}>
                     {d.station} · {d.name} ({d.driver_code || 'ID missing'})
                   </option>
@@ -555,37 +570,120 @@ financeRoutes.get('/invoices', async (c) => {
         {rows.length === 0 ? (
           <p class="text-sm text-slate-500">No invoices entered for this week yet.</p>
         ) : (
-          <DataTable
-            headers={['Station', 'Driver', 'ID', 'Intelcom', 'Flyvan', 'Vehicles', 'Ded.', 'Add.', 'WSIB', 'Net Pay', 'Status', 'PDF']}
-            rows={rows.map((r) => {
-              const m = invoiceMath(r);
-              const idDiff =
-                r.source_driver_code &&
-                normalizedDriverCode(r.source_driver_code) !== normalizedDriverCode(r.driver_code);
-              return [
-                r.station,
-                <a href={`/invoices?week=${week}&driver=${r.driver_id}`} class="font-semibold text-brand-700 hover:underline">
-                  {r.name}
-                </a>,
-                `${r.driver_code || '—'}${idDiff ? ` (Intelcom: ${r.source_driver_code})` : ''}`,
-                formatMoney(r.intelcom_cents),
-                formatMoney(m.flyvan),
-                formatMoney(m.vans),
-                formatMoney(r.other_deductions_cents),
-                formatMoney(r.additions_cents),
-                formatMoney(m.wsib),
-                <strong>{formatMoney(m.payable)}</strong>,
-                <Badge text={r.checked ? 'Ready to pay' : 'Review'} tone={r.checked ? 'green' : 'amber'} />,
-                r.checked ? (
-                  <a href={`/invoices/${r.id}.pdf`} class="text-xs font-semibold text-brand-700 hover:underline">
-                    PDF
-                  </a>
-                ) : (
-                  '—'
-                ),
-              ];
-            })}
-          />
+          <div class="space-y-3">
+            <div class="flex flex-wrap items-end justify-between gap-3 border-b border-slate-200 pb-3">
+              <Field label="Find Invoice" className="min-w-[200px] flex-1">
+                <input
+                  type="search"
+                  data-filter-search="invoices"
+                  placeholder="Driver name, ID, or station..."
+                />
+              </Field>
+              <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Invoice status filters">
+                {(['All', ...STATIONS] as const).map((st) => (
+                  <button
+                    type="button"
+                    data-filter-station="invoices"
+                    data-station-val={st.toLowerCase()}
+                    aria-pressed={st === 'All' ? 'true' : 'false'}
+                    class={`rounded-md border px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
+                      st === 'All'
+                        ? 'border-brand-600 bg-brand-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {st === 'All' ? 'All Stations' : st}
+                  </button>
+                ))}
+                {[
+                  ['all', 'All'],
+                  ['review', 'To Review'],
+                  ['ready', 'Ready to Pay'],
+                ].map(([key, label]) => (
+                  <button
+                    type="button"
+                    data-filter-chip="invoices"
+                    data-chip-val={key}
+                    aria-pressed={key === 'all' ? 'true' : 'false'}
+                    class={`rounded-full border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                      key === 'all'
+                        ? 'border-brand-300 bg-brand-50 text-brand-700'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <span class="ml-1 text-xs text-slate-500">
+                  <strong data-filter-count="invoices">{rows.length}</strong> shown
+                </span>
+              </div>
+            </div>
+
+            <div class="overflow-x-auto rounded-xl border border-slate-200">
+              <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+                <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
+                  <tr>
+                    {['Station', 'Driver', 'ID', 'Intelcom', 'Flyvan', 'Vehicles', 'Ded.', 'Add.', 'WSIB', 'Net Pay', 'Status', 'PDF'].map((h) => (
+                      <th scope="col" class="whitespace-nowrap px-3.5 py-2.5">
+                        {h}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 bg-white">
+                  {rows.map((r) => {
+                    const m = invoiceMath(r);
+                    const idDiff =
+                      r.source_driver_code &&
+                      normalizedDriverCode(r.source_driver_code) !== normalizedDriverCode(r.driver_code);
+                    const tags = `all ${r.checked ? 'ready' : 'review'}`;
+                    const searchBlob = `${r.station} ${r.name} ${r.driver_code} ${r.source_driver_code}`.toLowerCase();
+                    return (
+                      <tr
+                        data-filter-item="invoices"
+                        data-station={r.station.toLowerCase()}
+                        data-tags={tags}
+                        data-search={searchBlob}
+                        class="hover:bg-slate-50/70"
+                      >
+                        <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-800">{r.station}</td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 align-top">
+                          <a href={`/invoices?week=${week}&driver=${r.driver_id}`} class="font-semibold text-brand-700 hover:underline">
+                            {r.name}
+                          </a>
+                        </td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-800">
+                          {`${r.driver_code || '—'}${idDiff ? ` (Intelcom: ${r.source_driver_code})` : ''}`}
+                        </td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-800">{formatMoney(r.intelcom_cents)}</td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-800">{formatMoney(m.flyvan)}</td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-800">{formatMoney(m.vans)}</td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-800">{formatMoney(r.other_deductions_cents)}</td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-800">{formatMoney(r.additions_cents)}</td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-800">{formatMoney(m.wsib)}</td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-900">
+                          <strong>{formatMoney(m.payable)}</strong>
+                        </td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 align-top">
+                          <Badge text={r.checked ? 'Ready to pay' : 'Review'} tone={r.checked ? 'green' : 'amber'} />
+                        </td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 align-top">
+                          {r.checked ? (
+                            <a href={`/invoices/${r.id}.pdf`} class="text-xs font-semibold text-brand-700 hover:underline">
+                              PDF
+                            </a>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
         )}
       </Card>
     </Layout>,

@@ -46,7 +46,23 @@ availabilityRoutes.get('/availability', async (c) => {
   const start = weekStart(date);
   const days = Array.from({ length: 7 }, (_, i) => offsetDay(start, i));
   const tomorrow = offsetDay(today, 1);
-  const visibleStations = user.isAdmin ? [...STATIONS] : [user.station!];
+  const stationParam = c.req.query('station') ?? '';
+  const stationFilter: 'All' | Station =
+    user.isAdmin && STATIONS.includes(stationParam as Station)
+      ? (stationParam as Station)
+      : user.isAdmin
+        ? 'All'
+        : user.station!;
+  const visibleStations = user.isAdmin
+    ? stationFilter === 'All'
+      ? [...STATIONS]
+      : [stationFilter]
+    : [user.station!];
+  const summaryStations = user.isAdmin ? [...STATIONS] : [user.station!];
+  const weekHref = (targetDay: string, st: 'All' | Station = stationFilter) =>
+    user.isAdmin && st !== 'All'
+      ? `/availability?day=${targetDay}&station=${encodeURIComponent(st)}`
+      : `/availability?day=${targetDay}`;
 
   const [tomorrowAvailRes, savedRes, assignedWeekRes, activeDriversRes] = await c.env.DB.batch([
     user.isAdmin
@@ -97,11 +113,12 @@ availabilityRoutes.get('/availability', async (c) => {
 
   const summary = [
     `Flyvan availability · ${tomorrow}`,
-    ...visibleStations.map((st) => {
+    ...summaryStations.map((st) => {
       const names = tomorrowAvailable.filter((d) => d.station === st).map((d) => `• ${d.name}`);
       return `${st} (${names.length} available)\n${names.join('\n')}`;
     }),
   ].join('\n\n');
+  const summaryRows = Math.max(6, Math.min(18, summary.split('\n').length + 1));
 
   const error = c.req.query('error');
   const success = c.req.query('success');
@@ -120,7 +137,7 @@ availabilityRoutes.get('/availability', async (c) => {
 
       <Card title={`Tomorrow · ${shortDayLabel(tomorrow)}`}>
         <div class="grid gap-3 sm:grid-cols-2">
-          {visibleStations.map((st) => (
+          {summaryStations.map((st) => (
             <StatCard
               label={st}
               value={tomorrowAvailable.filter((d) => d.station === st).length}
@@ -131,7 +148,7 @@ availabilityRoutes.get('/availability', async (c) => {
         </div>
 
         <div class="mt-4 space-y-2">
-          <textarea id="whatsapp-avail-summary" readonly rows={5} class="font-mono text-xs">
+          <textarea id="whatsapp-avail-summary" readonly rows={summaryRows} class="font-mono text-xs leading-relaxed">
             {summary}
           </textarea>
           <div class="flex flex-wrap items-center gap-3">
@@ -143,14 +160,76 @@ availabilityRoutes.get('/availability', async (c) => {
 
       <Card
         title={`Week: ${days[0]} to ${days[6]}`}
+        subtitle="Scan the full week in one compact table, filter to find a specific driver, and click Save All."
         actions={
           <div class="flex flex-wrap gap-2">
-            <SecondaryButton label="Previous Week" href={`/availability?day=${offsetDay(start, -7)}`} />
-            <SecondaryButton label="Current Week" href={`/availability?day=${today}`} />
-            <SecondaryButton label="Next Week" href={`/availability?day=${offsetDay(start, 7)}`} />
+            <SecondaryButton label="Previous Week" href={weekHref(offsetDay(start, -7))} />
+            <SecondaryButton label="Current Week" href={weekHref(today)} />
+            <SecondaryButton label="Next Week" href={weekHref(offsetDay(start, 7))} />
           </div>
         }
       >
+        <div class="mb-5 space-y-3 border-b border-slate-200 pb-4">
+          <div class="flex flex-wrap items-end gap-3">
+            <Field label="Find Driver" className="min-w-[220px] flex-1">
+              <input
+                type="search"
+                data-avail-search
+                placeholder="Type driver name to jump straight to their row..."
+              />
+            </Field>
+            {user.isAdmin && (
+              <div class="flex flex-col gap-1.5">
+                <span class="block text-xs font-semibold uppercase tracking-wide leading-4 text-slate-700">Station View</span>
+                <div class="flex h-10 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1">
+                  {(['All', ...STATIONS] as const).map((tab) => {
+                    const active = stationFilter === tab;
+                    return (
+                      <a
+                        href={weekHref(start, tab)}
+                        class={`inline-flex h-8 items-center rounded-md px-3 text-xs font-semibold whitespace-nowrap transition ${
+                          active
+                            ? 'bg-brand-600 text-white shadow-xs'
+                            : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                        }`}
+                      >
+                        {tab === 'All' ? 'All Stations' : tab}
+                      </a>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Quick availability filters">
+              {[
+                ['all', 'All'],
+                ['unconfirmed', 'Has Unconfirmed (—)'],
+                ['tomorrow', 'Available Tomorrow'],
+                ['borrowed', 'From Other Station'],
+              ].map(([key, label]) => (
+                <button
+                  type="button"
+                  data-avail-chip={key}
+                  aria-pressed={key === 'all' ? 'true' : 'false'}
+                  class={`rounded-full border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                    key === 'all'
+                      ? 'border-brand-300 bg-brand-50 text-brand-700'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <span class="text-xs text-slate-500">
+              Showing <strong data-avail-count>{visibleStations.reduce((sum, st) => sum + drivers.filter((d) => d.station === st || savedStationsByDriver.get(d.id)?.has(st)).length, 0)}</strong> driver row(s)
+            </span>
+          </div>
+        </div>
+
         <div class="space-y-6">
           {visibleStations.map((st) => {
             const stationDrivers = drivers.filter(
@@ -164,75 +243,133 @@ availabilityRoutes.get('/availability', async (c) => {
               return total;
             });
 
+            if (stationDrivers.length === 0) {
+              return (
+                <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/50 px-4 py-3 text-sm">
+                  <strong class="text-slate-900">{st}</strong>
+                  <span class="text-xs text-slate-500">No active drivers assigned to {st}.</span>
+                </div>
+              );
+            }
+
             return (
-              <div class="space-y-3">
-                <h3 class="text-base font-bold text-slate-900">{st}</h3>
-                <div class="grid grid-cols-4 gap-2 sm:grid-cols-7">
-                  {days.map((d, i) => (
-                    <div class="rounded-lg bg-slate-100 p-2 text-center">
-                      <div class="text-[11px] font-semibold text-slate-600">{shortDayLabel(d)}</div>
-                      <div class="text-sm font-extrabold text-brand-700">{dayTotals[i]} yes</div>
-                    </div>
-                  ))}
+              <form method="post" action="/availability" class="space-y-3">
+                <input type="hidden" name="mode" value="batch" />
+                <input type="hidden" name="station" value={st} />
+                <input type="hidden" name="week" value={start} />
+                <input type="hidden" name="driver_ids" value={stationDrivers.map((d) => d.id).join(',')} />
+
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h3 class="text-base font-bold text-slate-900">{st}</h3>
+                    <Badge text={`${stationDrivers.length} driver${stationDrivers.length === 1 ? '' : 's'}`} tone="slate" />
+                  </div>
+                  <PrimaryButton label={`Save All (${st})`} className="!h-9 !px-3.5 !text-xs" />
                 </div>
 
-                {stationDrivers.length === 0 ? (
-                  <p class="text-sm text-slate-500">No active drivers assigned to {st}.</p>
-                ) : (
-                  <div class="space-y-3">
-                    {stationDrivers.map((drv) => (
-                      <form
-                        method="post"
-                        action="/availability"
-                        class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5"
-                      >
-                        <input type="hidden" name="driver_id" value={String(drv.id)} />
-                        <input type="hidden" name="station" value={st} />
-                        <input type="hidden" name="week" value={start} />
-                        <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-                          <div class="flex flex-wrap items-center gap-2">
-                            <strong class="text-sm text-slate-900">{drv.name}</strong>
-                            {drv.station !== st && <Badge text={`from ${drv.station}`} tone="blue" />}
-                          </div>
-                          <PrimaryButton label="Save Week" className="!h-8 !px-3 !text-xs" />
-                        </div>
-                        <div class="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
-                          {days.map((d) => {
-                            const current = statusByKey.get(`${drv.id}|${st}|${d}`) ?? 'Unconfirmed';
-                            const otherBookedStation = STATIONS.find(
-                              (other) =>
-                                other !== st &&
-                                (statusByKey.get(`${drv.id}|${other}|${d}`) === 'Available' ||
-                                  assignedByKey.has(`${drv.id}|${other}|${d}`)),
-                            );
-                            const otherRoute = otherBookedStation
-                              ? assignedByKey.get(`${drv.id}|${otherBookedStation}|${d}`)
-                              : undefined;
-                            return (
-                              <label class="block text-xs">
-                                <span class="mb-1 block font-semibold text-slate-600">{shortDayLabel(d)}</span>
-                                <select name={d} class="control-sm">
-                                  {AVAILABILITY_CHOICES.map(([val, text]) => (
-                                    <option value={val} selected={current === val}>
-                                      {text}
-                                    </option>
-                                  ))}
-                                </select>
-                                {otherBookedStation && (
-                                  <span class="mt-1 block text-[10px] font-semibold text-amber-700">
-                                    Booked at {otherBookedStation}
-                                    {otherRoute ? ` (${routeDisplayNumber(otherRoute)})` : ''}
+                <div class="overflow-x-auto rounded-xl border border-slate-200">
+                  <table class="min-w-[820px] w-full divide-y divide-slate-200 text-left text-sm">
+                    <thead class="bg-slate-50 text-xs">
+                      <tr>
+                        <th scope="col" class="sticky left-0 z-10 bg-slate-50 px-3.5 py-2.5 font-semibold uppercase tracking-wider text-slate-600">
+                          Driver
+                        </th>
+                        {days.map((d, i) => {
+                          const isToday = d === today;
+                          const isTomorrow = d === tomorrow;
+                          const thCls = isTomorrow
+                            ? 'bg-brand-50 text-brand-900'
+                            : isToday
+                              ? 'bg-amber-50 text-amber-950'
+                              : 'text-slate-600';
+                          return (
+                            <th scope="col" class={`whitespace-nowrap px-2 py-2.5 text-center font-semibold ${thCls}`}>
+                              <div class="flex flex-col items-center gap-0.5">
+                                <span class="text-[11px] uppercase tracking-wide">{shortDayLabel(d)}</span>
+                                <span class="text-xs font-extrabold text-brand-700">{dayTotals[i]} yes</span>
+                                {isTomorrow && (
+                                  <span class="rounded-full bg-brand-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-brand-700">
+                                    Tomorrow
                                   </span>
                                 )}
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </form>
-                    ))}
-                  </div>
-                )}
-              </div>
+                                {isToday && !isTomorrow && (
+                                  <span class="rounded-full bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-800">
+                                    Today
+                                  </span>
+                                )}
+                              </div>
+                            </th>
+                          );
+                        })}
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100 bg-white">
+                      {stationDrivers.map((drv) => {
+                        const statuses = days.map((d) => statusByKey.get(`${drv.id}|${st}|${d}`) ?? 'Unconfirmed');
+                        const hasUnconfirmed = statuses.some((s) => s === 'Unconfirmed');
+                        const availTomorrow = statusByKey.get(`${drv.id}|${st}|${tomorrow}`) === 'Available';
+                        const isBorrowed = drv.station !== st;
+                        const searchBlob = `${drv.name} ${drv.station} ${st}`.toLowerCase();
+
+                        return (
+                          <tr
+                            data-avail-row
+                            data-search={searchBlob}
+                            data-unconfirmed={hasUnconfirmed ? '1' : '0'}
+                            data-tomorrow={availTomorrow ? '1' : '0'}
+                            data-borrowed={isBorrowed ? '1' : '0'}
+                            class="hover:bg-slate-50/70"
+                          >
+                            <td class="sticky left-0 z-10 whitespace-nowrap bg-white px-3.5 py-2.5 align-middle">
+                              <div class="flex items-center gap-2">
+                                <strong class="text-sm font-semibold text-slate-900">{drv.name}</strong>
+                                {isBorrowed && <Badge text={`from ${drv.station}`} tone="blue" />}
+                              </div>
+                            </td>
+                            {days.map((d, idx) => {
+                              const current = statuses[idx];
+                              const isToday = d === today;
+                              const isTomorrow = d === tomorrow;
+                              const otherBookedStation = STATIONS.find(
+                                (other) =>
+                                  other !== st &&
+                                  (statusByKey.get(`${drv.id}|${other}|${d}`) === 'Available' ||
+                                    assignedByKey.has(`${drv.id}|${other}|${d}`)),
+                              );
+                              const otherRoute = otherBookedStation
+                                ? assignedByKey.get(`${drv.id}|${otherBookedStation}|${d}`)
+                                : undefined;
+                              const tdCls = isTomorrow
+                                ? 'bg-brand-50/40'
+                                : isToday
+                                  ? 'bg-amber-50/40'
+                                  : '';
+
+                              return (
+                                <td class={`min-w-[92px] px-2 py-2 align-middle ${tdCls}`}>
+                                  <select name={`${drv.id}_${d}`} aria-label={`${drv.name} ${shortDayLabel(d)}`} class="control-sm">
+                                    {AVAILABILITY_CHOICES.map(([val, text]) => (
+                                      <option value={val} selected={current === val}>
+                                        {text}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  {otherBookedStation && (
+                                    <span class="mt-1 block text-center text-[10px] font-semibold leading-tight text-amber-700">
+                                      @{otherBookedStation}
+                                      {otherRoute ? ` (${routeDisplayNumber(otherRoute)})` : ''}
+                                    </span>
+                                  )}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </form>
             );
           })}
         </div>
@@ -254,7 +391,7 @@ availabilityRoutes.get('/availability', async (c) => {
           </Field>
           <Field label="Station" required>
             <select name="station">
-              {visibleStations.map((s) => (
+              {summaryStations.map((s) => (
                 <option value={s}>{s}</option>
               ))}
             </select>
@@ -296,6 +433,92 @@ availabilityRoutes.post('/availability', async (c) => {
     return c.redirect('/availability?error=' + encodeURIComponent('Access restricted to your station.'));
   }
 
+  const now = new Date().toISOString();
+  const mode = String(body.mode ?? '');
+
+  // Compact table batch save ("Save All")
+  if (mode === 'batch') {
+    const week = String(body.week ?? '');
+    if (!validDay(week) || weekStart(week) !== week) {
+      return c.redirect('/availability?error=' + encodeURIComponent('Invalid week start date.'));
+    }
+    const dates = Array.from({ length: 7 }, (_, i) => offsetDay(week, i));
+    const driverIds = String(body.driver_ids ?? '')
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+
+    if (driverIds.length === 0) {
+      return c.redirect(`/availability?day=${week}&station=${encodeURIComponent(station)}`);
+    }
+
+    const [driversRes, savedAtStationRes, otherAvailRes, otherRoutesRes] = await c.env.DB.batch([
+      c.env.DB.prepare("SELECT id, name, station FROM drivers WHERE status = 'Active'"),
+      c.env.DB.prepare(
+        'SELECT driver_id FROM availability WHERE station = ? AND day BETWEEN ? AND ?',
+      ).bind(station, dates[0], dates[6]),
+      c.env.DB.prepare(
+        "SELECT driver_id, day, station FROM availability WHERE station != ? AND status = 'Available' AND day BETWEEN ? AND ?",
+      ).bind(station, dates[0], dates[6]),
+      c.env.DB.prepare(
+        'SELECT driver_id, day, station, route FROM routes WHERE station != ? AND day BETWEEN ? AND ?',
+      ).bind(station, dates[0], dates[6]),
+    ]);
+
+    const driverMap = new Map((driversRes.results as ActiveDriverRow[]).map((d) => [d.id, d]));
+    const savedAtStationIds = new Set((savedAtStationRes.results as { driver_id: number }[]).map((r) => r.driver_id));
+    const otherAvailRows = otherAvailRes.results as { driver_id: number; day: string; station: Station }[];
+    const otherRouteRows = otherRoutesRes.results as { driver_id: number; day: string; station: Station; route: string }[];
+
+    const upserts: D1PreparedStatement[] = [];
+    for (const id of driverIds) {
+      const drv = driverMap.get(id);
+      if (!drv) continue;
+      if (drv.station !== station && !savedAtStationIds.has(id)) continue;
+
+      for (const d of dates) {
+        const raw = String(body[`${id}_${d}`] ?? '');
+        if (!AVAILABILITY_STATUSES.includes(raw as (typeof AVAILABILITY_STATUSES)[number])) {
+          return c.redirect(`/availability?day=${week}&error=${encodeURIComponent('Invalid availability selection.')}`);
+        }
+        if (raw === 'Available') {
+          const routeConflict = otherRouteRows.find((r) => r.driver_id === id && r.day === d);
+          if (routeConflict) {
+            return c.redirect(
+              `/availability?day=${week}&station=${encodeURIComponent(station)}&error=${encodeURIComponent(
+                `${drv.name} is already assigned route ${routeDisplayNumber(routeConflict.route)} at ${routeConflict.station} on ${d}. Unassign that route before changing their station.`,
+              )}`,
+            );
+          }
+          const availConflict = otherAvailRows.find((a) => a.driver_id === id && a.day === d);
+          if (availConflict) {
+            return c.redirect(
+              `/availability?day=${week}&station=${encodeURIComponent(station)}&error=${encodeURIComponent(
+                `${drv.name} is already marked Available at ${availConflict.station} on ${d}. Use Quick Single-Day Update to override that day.`,
+              )}`,
+            );
+          }
+        }
+        upserts.push(
+          c.env.DB.prepare(
+            `INSERT INTO availability (day, station, driver_id, status, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(day, station, driver_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
+          ).bind(d, station, id, raw, now),
+        );
+      }
+    }
+
+    if (upserts.length > 0) {
+      await c.env.DB.batch(upserts);
+    }
+
+    const backQs = user.isAdmin
+      ? `?day=${week}&station=${encodeURIComponent(station)}&success=${encodeURIComponent(`Saved weekly availability for ${station}.`)}`
+      : `?day=${week}&success=${encodeURIComponent(`Saved weekly availability for ${station}.`)}`;
+    return c.redirect(`/availability${backQs}`);
+  }
+
   const activeDriver = await c.env.DB.prepare(
     "SELECT id, name, station FROM drivers WHERE id = ? AND status = 'Active'",
   )
@@ -306,7 +529,6 @@ availabilityRoutes.post('/availability', async (c) => {
     return c.redirect('/availability?error=' + encodeURIComponent('Select an active driver.'));
   }
 
-  const now = new Date().toISOString();
   const week = String(body.week ?? '');
   if (week) {
     if (!validDay(week) || weekStart(week) !== week) {

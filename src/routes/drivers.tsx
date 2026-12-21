@@ -999,56 +999,136 @@ driverRoutes.get('/onboarding', async (c) => {
           </p>
         </Card>
       ) : (
-        <div class="space-y-4">
-          {drivers.map((d, idx) => {
-            const bundle = bundles[idx];
-            const hasPending = Boolean(bundle.submission);
-            const missing = computeMissingFields(d, bundle);
-            const startOpen = hasPending || pendingOnly;
+        <>
+          <Card>
+            <div class="flex flex-wrap items-end gap-3">
+              <Field label="Find Driver" className="min-w-[220px] flex-1">
+                <input
+                  type="search"
+                  data-filter-search="onboard"
+                  placeholder="Name, Driver ID, email, or phone..."
+                />
+              </Field>
+              {user.isAdmin && (
+                <div class="flex flex-col gap-1.5">
+                  <span class="block text-xs font-semibold uppercase tracking-wide leading-4 text-slate-700">Station</span>
+                  <div class="flex h-10 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1">
+                    {(['All', ...STATIONS] as const).map((st) => (
+                      <button
+                        type="button"
+                        data-filter-station="onboard"
+                        data-station-val={st.toLowerCase()}
+                        aria-pressed={st === 'All' ? 'true' : 'false'}
+                        class={`inline-flex h-8 items-center rounded-md px-3 text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+                          st === 'All'
+                            ? 'bg-brand-600 text-white shadow-xs'
+                            : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                        }`}
+                      >
+                        {st === 'All' ? 'All Stations' : st}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Onboarding quick filters">
+                {[
+                  ['all', 'All'],
+                  ['pending', 'Pending Review'],
+                  ['missing', 'Missing Docs'],
+                  ['complete', 'Complete'],
+                ].map(([key, label]) => (
+                  <button
+                    type="button"
+                    data-filter-chip="onboard"
+                    data-chip-val={key}
+                    aria-pressed={key === 'all' ? 'true' : 'false'}
+                    class={`rounded-full border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                      key === 'all'
+                        ? 'border-brand-300 bg-brand-50 text-brand-700'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span class="text-xs text-slate-500">
+                Showing <strong data-filter-count="onboard">{drivers.length}</strong> driver{drivers.length === 1 ? '' : 's'}
+              </span>
+            </div>
+          </Card>
 
-            return (
-              <section class="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs">
-                <details open={startOpen} class="group">
-                  <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-5 py-4 hover:bg-slate-50/70">
-                    <div>
-                      <div class="flex flex-wrap items-center gap-2">
-                        <strong class="text-base font-bold text-slate-900">{d.name}</strong>
-                        <Badge text={d.station} tone="purple" />
-                        <Badge text={d.status} tone={d.status === 'Active' ? 'green' : d.status === 'Quit' ? 'red' : 'amber'} />
+          <div class="space-y-4">
+            {drivers.map((d, idx) => {
+              const bundle = bundles[idx];
+              const hasPending = Boolean(bundle.submission);
+              const missing = computeMissingFields(d, bundle);
+              const startOpen = hasPending || pendingOnly;
+              const tags = [
+                'all',
+                hasPending ? 'pending' : '',
+                !hasPending && missing.length ? 'missing' : '',
+                !hasPending && !missing.length ? 'complete' : '',
+              ]
+                .filter(Boolean)
+                .join(' ');
+              const searchBlob = [d.name, d.driver_code, d.station, d.email, d.phone, d.status]
+                .map((v) => String(v ?? '').toLowerCase())
+                .join(' ');
+
+              return (
+                <section
+                  data-filter-item="onboard"
+                  data-search={searchBlob}
+                  data-station={d.station.toLowerCase()}
+                  data-tags={tags}
+                  class="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs"
+                >
+                  <details open={startOpen} class="group">
+                    <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-5 py-4 hover:bg-slate-50/70">
+                      <div>
+                        <div class="flex flex-wrap items-center gap-2">
+                          <strong class="text-base font-bold text-slate-900">{d.name}</strong>
+                          <Badge text={d.station} tone="purple" />
+                          <Badge text={d.status} tone={d.status === 'Active' ? 'green' : d.status === 'Quit' ? 'red' : 'amber'} />
+                        </div>
+                        <p class="mt-0.5 text-xs text-slate-500">
+                          Driver ID: {d.driver_code || 'Pending'} ·{' '}
+                          {hasPending
+                            ? 'Submission awaiting review'
+                            : missing.length
+                              ? `Missing: ${missing.join(', ')}`
+                              : 'Profile complete'}
+                        </p>
                       </div>
-                      <p class="mt-0.5 text-xs text-slate-500">
-                        Driver ID: {d.driver_code || 'Pending'} ·{' '}
-                        {hasPending
-                          ? 'Submission awaiting review'
-                          : missing.length
-                            ? `Missing: ${missing.join(', ')}`
-                            : 'Profile complete'}
-                      </p>
-                    </div>
-                    <div class="flex items-center gap-2">
-                      {hasPending ? (
-                        <Badge text="Awaiting Review" tone="amber" />
-                      ) : missing.length ? (
-                        <Badge text={`${missing.length} missing`} tone="red" />
-                      ) : (
-                        <Badge text="Complete" tone="green" />
-                      )}
-                      <span class="text-xs font-semibold text-brand-700 group-open:hidden">Expand ▾</span>
-                      <span class="hidden text-xs font-semibold text-slate-500 group-open:inline">Collapse ▴</span>
-                    </div>
-                  </summary>
-                  <DriverExpandedPanel
-                    d={d}
-                    bundle={bundle}
-                    user={user}
-                    generalContracts={generalContracts}
-                    rentalContract={rentalDoc}
-                  />
-                </details>
-              </section>
-            );
-          })}
-        </div>
+                      <div class="flex items-center gap-2">
+                        {hasPending ? (
+                          <Badge text="Awaiting Review" tone="amber" />
+                        ) : missing.length ? (
+                          <Badge text={`${missing.length} missing`} tone="red" />
+                        ) : (
+                          <Badge text="Complete" tone="green" />
+                        )}
+                        <span class="text-xs font-semibold text-brand-700 group-open:hidden">Expand ▾</span>
+                        <span class="hidden text-xs font-semibold text-slate-500 group-open:inline">Collapse ▴</span>
+                      </div>
+                    </summary>
+                    <DriverExpandedPanel
+                      d={d}
+                      bundle={bundle}
+                      user={user}
+                      generalContracts={generalContracts}
+                      rentalContract={rentalDoc}
+                    />
+                  </details>
+                </section>
+              );
+            })}
+          </div>
+        </>
       )}
     </Layout>,
   );
