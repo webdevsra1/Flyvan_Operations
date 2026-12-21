@@ -111,48 +111,37 @@ async function loadDriverBundles(
   const result = new Map<number, DriverDetailsBundle>();
   if (driverIds.length === 0) return result;
 
-  const [submissionsRes, vehiclesRes, photosRes, signaturesRes] = await Promise.all([
+  const [submissionsRes, vehiclesRes, photosRes, signaturesRes] = await db.batch([
     user.isAdmin
-      ? db.prepare('SELECT * FROM submissions').all<SubmissionRow>()
-      : db
-          .prepare('SELECT s.* FROM submissions s JOIN drivers d ON d.id = s.driver_id WHERE d.station = ?')
-          .bind(user.station)
-          .all<SubmissionRow>(),
+      ? db.prepare('SELECT * FROM submissions')
+      : db.prepare('SELECT s.* FROM submissions s JOIN drivers d ON d.id = s.driver_id WHERE d.station = ?').bind(user.station),
     user.isAdmin
-      ? db.prepare('SELECT * FROM driver_vehicles').all<VehicleRow>()
-      : db
-          .prepare('SELECT dv.* FROM driver_vehicles dv JOIN drivers d ON d.id = dv.driver_id WHERE d.station = ?')
-          .bind(user.station)
-          .all<VehicleRow>(),
+      ? db.prepare('SELECT * FROM driver_vehicles')
+      : db.prepare('SELECT dv.* FROM driver_vehicles dv JOIN drivers d ON d.id = dv.driver_id WHERE d.station = ?').bind(user.station),
     user.isAdmin
-      ? db.prepare('SELECT * FROM licence_photos ORDER BY side DESC').all<LicenceRow>()
-      : db
-          .prepare(
-            'SELECT lp.* FROM licence_photos lp JOIN drivers d ON d.id = lp.driver_id WHERE d.station = ? ORDER BY lp.side DESC',
-          )
-          .bind(user.station)
-          .all<LicenceRow>(),
+      ? db.prepare('SELECT * FROM licence_photos ORDER BY side DESC')
+      : db.prepare('SELECT lp.* FROM licence_photos lp JOIN drivers d ON d.id = lp.driver_id WHERE d.station = ? ORDER BY lp.side DESC').bind(user.station),
     user.isAdmin
-      ? db
-          .prepare(
-            `SELECT cs.*, cd.title
-             FROM contract_signatures cs
-             JOIN contract_documents cd ON cd.id = cs.document_id
-             ORDER BY cs.signed_at DESC, cs.id DESC`,
-          )
-          .all<SignatureRow>()
-      : db
-          .prepare(
-            `SELECT cs.*, cd.title
-             FROM contract_signatures cs
-             JOIN contract_documents cd ON cd.id = cs.document_id
-             JOIN drivers d ON d.id = cs.driver_id
-             WHERE d.station = ?
-             ORDER BY cs.signed_at DESC, cs.id DESC`,
-          )
-          .bind(user.station)
-          .all<SignatureRow>(),
+      ? db.prepare(
+          `SELECT cs.*, cd.title
+           FROM contract_signatures cs
+           JOIN contract_documents cd ON cd.id = cs.document_id
+           ORDER BY cs.signed_at DESC, cs.id DESC`,
+        )
+      : db.prepare(
+          `SELECT cs.*, cd.title
+           FROM contract_signatures cs
+           JOIN contract_documents cd ON cd.id = cs.document_id
+           JOIN drivers d ON d.id = cs.driver_id
+           WHERE d.station = ?
+           ORDER BY cs.signed_at DESC, cs.id DESC`,
+        ).bind(user.station),
   ]);
+
+  const submissionRows = submissionsRes.results as SubmissionRow[];
+  const vehicleRows = vehiclesRes.results as VehicleRow[];
+  const photoRows = photosRes.results as LicenceRow[];
+  const signatureRows = signaturesRes.results as SignatureRow[];
 
   const wanted = new Set(driverIds);
   for (const id of driverIds) {
@@ -166,23 +155,23 @@ async function loadDriverBundles(
     });
   }
 
-  for (const s of submissionsRes.results) {
+  for (const s of submissionRows) {
     if (!wanted.has(s.driver_id)) continue;
     result.get(s.driver_id)!.submission = s;
   }
-  for (const v of vehiclesRes.results) {
+  for (const v of vehicleRows) {
     if (!wanted.has(v.driver_id)) continue;
     const bundle = result.get(v.driver_id)!;
     if (v.stage === 'approved') bundle.approvedVehicle = v;
     else if (v.stage === 'pending') bundle.pendingVehicle = v;
   }
-  for (const p of photosRes.results) {
+  for (const p of photoRows) {
     if (!wanted.has(p.driver_id)) continue;
     const bundle = result.get(p.driver_id)!;
     if (p.stage === 'approved') bundle.approvedPhotos.push(p);
     else if (p.stage === 'pending') bundle.pendingPhotos.push(p);
   }
-  for (const sig of signaturesRes.results) {
+  for (const sig of signatureRows) {
     if (!wanted.has(sig.driver_id)) continue;
     result.get(sig.driver_id)!.signatures.push(sig);
   }
@@ -305,6 +294,7 @@ function DriverExpandedPanel({
                   {bundle.approvedVehicle.format !== 'heic' ? (
                     <img
                       loading="lazy"
+                      decoding="async"
                       alt={`${d.name} vehicle registration`}
                       src={`${prefix}/registration/approved?preview=1`}
                       class="max-h-56 w-auto rounded-lg border border-slate-200 bg-slate-100 object-contain"
@@ -414,6 +404,7 @@ function DriverExpandedPanel({
                       {bundle.pendingVehicle.format !== 'heic' ? (
                         <img
                           loading="lazy"
+                          decoding="async"
                           alt={`${d.name} pending vehicle registration`}
                           src={`${prefix}/registration/pending?preview=1`}
                           class="max-h-48 w-auto rounded-lg border border-amber-200 bg-slate-100 object-contain"
@@ -627,41 +618,33 @@ driverRoutes.get('/drivers', async (c) => {
   const [
     allDriversRes,
     generalContractsRes,
-    rentalDoc,
+    rentalDocRes,
     submissionsRes,
     vehiclesRes,
     photosRes,
     signaturesRes,
-  ] = await Promise.all([
+  ] = await c.env.DB.batch([
     user.isAdmin
-      ? c.env.DB.prepare('SELECT * FROM drivers ORDER BY station, name').all<DriverRow>()
-      : c.env.DB.prepare('SELECT * FROM drivers WHERE station = ? ORDER BY name')
-          .bind(user.station)
-          .all<DriverRow>(),
-    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'general' ORDER BY id").all<ActiveContractRow>(),
-    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'rental' ORDER BY id DESC LIMIT 1").first<ActiveContractRow>(),
+      ? c.env.DB.prepare('SELECT * FROM drivers ORDER BY station, name')
+      : c.env.DB.prepare('SELECT * FROM drivers WHERE station = ? ORDER BY name').bind(user.station),
+    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'general' ORDER BY id"),
+    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'rental' ORDER BY id DESC LIMIT 1"),
     user.isAdmin
-      ? c.env.DB.prepare('SELECT * FROM submissions').all<SubmissionRow>()
-      : c.env.DB.prepare('SELECT s.* FROM submissions s JOIN drivers d ON d.id = s.driver_id WHERE d.station = ?')
-          .bind(user.station)
-          .all<SubmissionRow>(),
+      ? c.env.DB.prepare('SELECT * FROM submissions')
+      : c.env.DB.prepare('SELECT s.* FROM submissions s JOIN drivers d ON d.id = s.driver_id WHERE d.station = ?').bind(user.station),
     user.isAdmin
-      ? c.env.DB.prepare('SELECT * FROM driver_vehicles').all<VehicleRow>()
-      : c.env.DB.prepare('SELECT dv.* FROM driver_vehicles dv JOIN drivers d ON d.id = dv.driver_id WHERE d.station = ?')
-          .bind(user.station)
-          .all<VehicleRow>(),
+      ? c.env.DB.prepare('SELECT * FROM driver_vehicles')
+      : c.env.DB.prepare('SELECT dv.* FROM driver_vehicles dv JOIN drivers d ON d.id = dv.driver_id WHERE d.station = ?').bind(user.station),
     user.isAdmin
-      ? c.env.DB.prepare('SELECT * FROM licence_photos ORDER BY side DESC').all<LicenceRow>()
-      : c.env.DB.prepare('SELECT lp.* FROM licence_photos lp JOIN drivers d ON d.id = lp.driver_id WHERE d.station = ? ORDER BY lp.side DESC')
-          .bind(user.station)
-          .all<LicenceRow>(),
+      ? c.env.DB.prepare('SELECT * FROM licence_photos ORDER BY side DESC')
+      : c.env.DB.prepare('SELECT lp.* FROM licence_photos lp JOIN drivers d ON d.id = lp.driver_id WHERE d.station = ? ORDER BY lp.side DESC').bind(user.station),
     user.isAdmin
       ? c.env.DB.prepare(
           `SELECT cs.*, cd.title
            FROM contract_signatures cs
            JOIN contract_documents cd ON cd.id = cs.document_id
            ORDER BY cs.signed_at DESC, cs.id DESC`,
-        ).all<SignatureRow>()
+        )
       : c.env.DB.prepare(
           `SELECT cs.*, cd.title
            FROM contract_signatures cs
@@ -669,12 +652,17 @@ driverRoutes.get('/drivers', async (c) => {
            JOIN drivers d ON d.id = cs.driver_id
            WHERE d.station = ?
            ORDER BY cs.signed_at DESC, cs.id DESC`,
-        )
-          .bind(user.station)
-          .all<SignatureRow>(),
+        ).bind(user.station),
   ]);
 
-  const allDrivers = allDriversRes.results;
+  const allDrivers = allDriversRes.results as DriverRow[];
+  const generalContracts = generalContractsRes.results as ActiveContractRow[];
+  const rentalDoc = (rentalDocRes.results[0] as ActiveContractRow | undefined) ?? null;
+  const submissionRows = submissionsRes.results as SubmissionRow[];
+  const vehicleRows = vehiclesRes.results as VehicleRow[];
+  const photoRows = photosRes.results as LicenceRow[];
+  const signatureRows = signaturesRes.results as SignatureRow[];
+
   const filtered = allDrivers.filter(
     (d) =>
       (stationFilter === 'All' || d.station === stationFilter) &&
@@ -686,18 +674,18 @@ driverRoutes.get('/drivers', async (c) => {
   );
 
   const subByDriver = new Map<number, SubmissionRow>();
-  for (const s of submissionsRes.results) subByDriver.set(s.driver_id, s);
+  for (const s of submissionRows) subByDriver.set(s.driver_id, s);
 
   const approvedVehicleByDriver = new Map<number, VehicleRow>();
   const pendingVehicleByDriver = new Map<number, VehicleRow>();
-  for (const v of vehiclesRes.results) {
+  for (const v of vehicleRows) {
     if (v.stage === 'approved') approvedVehicleByDriver.set(v.driver_id, v);
     else if (v.stage === 'pending') pendingVehicleByDriver.set(v.driver_id, v);
   }
 
   const approvedPhotosByDriver = new Map<number, LicenceRow[]>();
   const pendingPhotosByDriver = new Map<number, LicenceRow[]>();
-  for (const p of photosRes.results) {
+  for (const p of photoRows) {
     const map = p.stage === 'approved' ? approvedPhotosByDriver : pendingPhotosByDriver;
     let list = map.get(p.driver_id);
     if (!list) {
@@ -708,7 +696,7 @@ driverRoutes.get('/drivers', async (c) => {
   }
 
   const sigsByDriver = new Map<number, SignatureRow[]>();
-  for (const sig of signaturesRes.results) {
+  for (const sig of signatureRows) {
     let list = sigsByDriver.get(sig.driver_id);
     if (!list) {
       list = [];
@@ -875,8 +863,8 @@ driverRoutes.get('/drivers', async (c) => {
                     d={d}
                     bundle={bundle}
                     user={user}
-                    generalContracts={generalContractsRes.results}
-                    rentalContract={rentalDoc ?? null}
+                    generalContracts={generalContracts}
+                    rentalContract={rentalDoc}
                   />
                 </details>
 
@@ -917,7 +905,7 @@ driverRoutes.get('/onboarding', async (c) => {
   if (!user) return c.redirect('/login');
 
   const pendingOnly = c.req.query('pending') === '1';
-  const [driversRes, generalContractsRes, rentalDoc] = await Promise.all([
+  const [driversRes, generalContractsRes, rentalDocRes] = await c.env.DB.batch([
     user.isAdmin
       ? c.env.DB.prepare(
           `SELECT d.*
@@ -925,21 +913,21 @@ driverRoutes.get('/onboarding', async (c) => {
            LEFT JOIN submissions s ON s.driver_id = d.id
            ${pendingOnly ? 'WHERE s.id IS NOT NULL' : ''}
            ORDER BY (s.id IS NULL), s.id DESC, d.name`,
-        ).all<DriverRow>()
+        )
       : c.env.DB.prepare(
           `SELECT d.*
            FROM drivers d
            LEFT JOIN submissions s ON s.driver_id = d.id
            WHERE d.station = ? ${pendingOnly ? 'AND s.id IS NOT NULL' : ''}
            ORDER BY (s.id IS NULL), s.id DESC, d.name`,
-        )
-          .bind(user.station)
-          .all<DriverRow>(),
-    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'general' ORDER BY id").all<ActiveContractRow>(),
-    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'rental' ORDER BY id DESC LIMIT 1").first<ActiveContractRow>(),
+        ).bind(user.station),
+    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'general' ORDER BY id"),
+    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'rental' ORDER BY id DESC LIMIT 1"),
   ]);
 
-  const drivers = driversRes.results;
+  const drivers = driversRes.results as DriverRow[];
+  const generalContracts = generalContractsRes.results as ActiveContractRow[];
+  const rentalDoc = (rentalDocRes.results[0] as ActiveContractRow | undefined) ?? null;
   const loadedBundles = await loadDriverBundles(
     c.env.DB,
     user,
@@ -1014,19 +1002,50 @@ driverRoutes.get('/onboarding', async (c) => {
         <div class="space-y-4">
           {drivers.map((d, idx) => {
             const bundle = bundles[idx];
+            const hasPending = Boolean(bundle.submission);
+            const missing = computeMissingFields(d, bundle);
+            const startOpen = hasPending || pendingOnly;
+
             return (
-              <Card
-                title={d.name}
-                subtitle={`${d.station} · ${d.status} · Driver ID: ${d.driver_code || 'Pending'}`}
-              >
-                <DriverExpandedPanel
-                  d={d}
-                  bundle={bundle}
-                  user={user}
-                  generalContracts={generalContractsRes.results}
-                  rentalContract={rentalDoc ?? null}
-                />
-              </Card>
+              <section class="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs">
+                <details open={startOpen} class="group">
+                  <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-5 py-4 hover:bg-slate-50/70">
+                    <div>
+                      <div class="flex flex-wrap items-center gap-2">
+                        <strong class="text-base font-bold text-slate-900">{d.name}</strong>
+                        <Badge text={d.station} tone="purple" />
+                        <Badge text={d.status} tone={d.status === 'Active' ? 'green' : d.status === 'Quit' ? 'red' : 'amber'} />
+                      </div>
+                      <p class="mt-0.5 text-xs text-slate-500">
+                        Driver ID: {d.driver_code || 'Pending'} ·{' '}
+                        {hasPending
+                          ? 'Submission awaiting review'
+                          : missing.length
+                            ? `Missing: ${missing.join(', ')}`
+                            : 'Profile complete'}
+                      </p>
+                    </div>
+                    <div class="flex items-center gap-2">
+                      {hasPending ? (
+                        <Badge text="Awaiting Review" tone="amber" />
+                      ) : missing.length ? (
+                        <Badge text={`${missing.length} missing`} tone="red" />
+                      ) : (
+                        <Badge text="Complete" tone="green" />
+                      )}
+                      <span class="text-xs font-semibold text-brand-700 group-open:hidden">Expand ▾</span>
+                      <span class="hidden text-xs font-semibold text-slate-500 group-open:inline">Collapse ▴</span>
+                    </div>
+                  </summary>
+                  <DriverExpandedPanel
+                    d={d}
+                    bundle={bundle}
+                    user={user}
+                    generalContracts={generalContracts}
+                    rentalContract={rentalDoc}
+                  />
+                </details>
+              </section>
             );
           })}
         </div>
@@ -1294,12 +1313,16 @@ driverRoutes.post('/drivers/:id/approve', async (c) => {
     .first<SubmissionRow>();
   if (!update) return c.redirect(`/drivers#driver-${id}`);
 
-  const [pendingPhotosRes, pendingVehicle, approvedPhotosRes, approvedVehicle] = await Promise.all([
-    c.env.DB.prepare("SELECT r2_key FROM licence_photos WHERE driver_id = ? AND stage = 'pending'").bind(id).all<{ r2_key: string }>(),
-    c.env.DB.prepare("SELECT choice FROM driver_vehicles WHERE driver_id = ? AND stage = 'pending'").bind(id).first<{ choice: string }>(),
-    c.env.DB.prepare("SELECT r2_key FROM licence_photos WHERE driver_id = ? AND stage = 'approved'").bind(id).all<{ r2_key: string }>(),
-    c.env.DB.prepare("SELECT r2_key FROM driver_vehicles WHERE driver_id = ? AND stage = 'approved'").bind(id).first<{ r2_key: string | null }>(),
+  const [pendingPhotosRes, pendingVehicleRes, approvedPhotosRes, approvedVehicleRes] = await c.env.DB.batch([
+    c.env.DB.prepare("SELECT r2_key FROM licence_photos WHERE driver_id = ? AND stage = 'pending'").bind(id),
+    c.env.DB.prepare("SELECT choice FROM driver_vehicles WHERE driver_id = ? AND stage = 'pending'").bind(id),
+    c.env.DB.prepare("SELECT r2_key FROM licence_photos WHERE driver_id = ? AND stage = 'approved'").bind(id),
+    c.env.DB.prepare("SELECT r2_key FROM driver_vehicles WHERE driver_id = ? AND stage = 'approved'").bind(id),
   ]);
+  const pendingPhotos = pendingPhotosRes.results as { r2_key: string }[];
+  const pendingVehicle = pendingVehicleRes.results[0] as { choice: string } | undefined;
+  const approvedPhotos = approvedPhotosRes.results as { r2_key: string }[];
+  const approvedVehicle = approvedVehicleRes.results[0] as { r2_key: string | null } | undefined;
 
   let setContractYes = false;
   if (update.invite_token_hash) {
@@ -1355,8 +1378,8 @@ driverRoutes.post('/drivers/:id/approve', async (c) => {
   ];
 
   const keysToDelete: string[] = [];
-  if (pendingPhotosRes.results.length > 0) {
-    for (const old of approvedPhotosRes.results) keysToDelete.push(old.r2_key);
+  if (pendingPhotos.length > 0) {
+    for (const old of approvedPhotos) keysToDelete.push(old.r2_key);
     statements.push(c.env.DB.prepare("DELETE FROM licence_photos WHERE driver_id = ? AND stage = 'approved'").bind(id));
     statements.push(c.env.DB.prepare("UPDATE licence_photos SET stage = 'approved' WHERE driver_id = ? AND stage = 'pending'").bind(id));
   }
@@ -1402,10 +1425,12 @@ driverRoutes.post('/drivers/:id/reject', async (c) => {
     return c.text('Driver unavailable.', 404);
   }
 
-  const [pendingPhotosRes, pendingVehicle] = await Promise.all([
-    c.env.DB.prepare("SELECT r2_key FROM licence_photos WHERE driver_id = ? AND stage = 'pending'").bind(id).all<{ r2_key: string }>(),
-    c.env.DB.prepare("SELECT r2_key FROM driver_vehicles WHERE driver_id = ? AND stage = 'pending'").bind(id).first<{ r2_key: string | null }>(),
+  const [pendingPhotosRes, pendingVehicleRes] = await c.env.DB.batch([
+    c.env.DB.prepare("SELECT r2_key FROM licence_photos WHERE driver_id = ? AND stage = 'pending'").bind(id),
+    c.env.DB.prepare("SELECT r2_key FROM driver_vehicles WHERE driver_id = ? AND stage = 'pending'").bind(id),
   ]);
+  const pendingPhotos = pendingPhotosRes.results as { r2_key: string }[];
+  const pendingVehicle = pendingVehicleRes.results[0] as { r2_key: string | null } | undefined;
 
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM licence_photos WHERE driver_id = ? AND stage = 'pending'").bind(id),
@@ -1414,7 +1439,7 @@ driverRoutes.post('/drivers/:id/reject', async (c) => {
   ]);
 
   const toDelete = [
-    ...pendingPhotosRes.results.map((p) => p.r2_key),
+    ...pendingPhotos.map((p) => p.r2_key),
     ...(pendingVehicle?.r2_key ? [pendingVehicle.r2_key] : []),
   ];
   if (toDelete.length > 0) {
@@ -1578,6 +1603,7 @@ driverRoutes.get('/drivers/:id/licence/:stage/:side', async (c) => {
       'Content-Type': preview ? (photo.format === 'jpg' ? 'image/jpeg' : 'image/png') : 'application/octet-stream',
       'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="licence-${side}.${photo.format}"`,
       'Content-Length': String(bytes.byteLength),
+      ...(preview ? { 'Cache-Control': 'private, max-age=120' } : {}),
     },
   });
 });
@@ -1613,6 +1639,7 @@ driverRoutes.get('/drivers/:id/registration/:stage', async (c) => {
       'Content-Type': preview ? (vehicle.format === 'jpg' ? 'image/jpeg' : 'image/png') : 'application/octet-stream',
       'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="vehicle-registration.${vehicle.format}"`,
       'Content-Length': String(bytes.byteLength),
+      ...(preview ? { 'Cache-Control': 'private, max-age=120' } : {}),
     },
   });
 });

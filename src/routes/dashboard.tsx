@@ -54,30 +54,24 @@ dashboardRoutes.get('/', async (c) => {
   const stationsToCheck = user.isAdmin ? [...STATIONS] : [user.station!];
 
   const [
-    activeDriversRow,
-    todayRoutesRow,
-    pendingInvoicesRow,
-    incompleteDriversRow,
+    activeDriversRes,
+    todayRoutesRes,
+    pendingInvoicesRes,
+    incompleteDriversRes,
     oilVansRes,
     prevReviewsRes,
     prevRouteCountsRes,
     prevEventCountsRes,
-  ] = await Promise.all([
+  ] = await c.env.DB.batch([
     user.isAdmin
-      ? c.env.DB.prepare("SELECT COUNT(*) AS n FROM drivers WHERE status = 'Active'").first<{ n: number }>()
-      : c.env.DB.prepare("SELECT COUNT(*) AS n FROM drivers WHERE status = 'Active' AND station = ?")
-          .bind(user.station)
-          .first<{ n: number }>(),
+      ? c.env.DB.prepare("SELECT COUNT(*) AS n FROM drivers WHERE status = 'Active'")
+      : c.env.DB.prepare("SELECT COUNT(*) AS n FROM drivers WHERE status = 'Active' AND station = ?").bind(user.station),
     user.isAdmin
-      ? c.env.DB.prepare('SELECT COUNT(*) AS n FROM routes WHERE day = ?').bind(today).first<{ n: number }>()
-      : c.env.DB.prepare('SELECT COUNT(*) AS n FROM routes WHERE day = ? AND station = ?')
-          .bind(today, user.station)
-          .first<{ n: number }>(),
+      ? c.env.DB.prepare('SELECT COUNT(*) AS n FROM routes WHERE day = ?').bind(today)
+      : c.env.DB.prepare('SELECT COUNT(*) AS n FROM routes WHERE day = ? AND station = ?').bind(today, user.station),
     user.isAdmin
-      ? c.env.DB.prepare('SELECT COUNT(*) AS n FROM invoice_checks WHERE week_start = ? AND checked = 0')
-          .bind(currWeek)
-          .first<{ n: number }>()
-      : Promise.resolve({ n: 0 }),
+      ? c.env.DB.prepare('SELECT COUNT(*) AS n FROM invoice_checks WHERE week_start = ? AND checked = 0').bind(currWeek)
+      : c.env.DB.prepare('SELECT 0 AS n'),
     user.isAdmin
       ? c.env.DB.prepare(
           `SELECT COUNT(*) AS n FROM drivers
@@ -85,16 +79,14 @@ dashboardRoutes.get('/', async (c) => {
              AND (driver_code = '' OR address = '' OR email = '' OR phone = ''
                   OR sin_encrypted IS NULL OR work_declaration_at IS NULL
                   OR contract != 'Yes' OR insurance != 'Added')`,
-        ).first<{ n: number }>()
+        )
       : c.env.DB.prepare(
           `SELECT COUNT(*) AS n FROM drivers
            WHERE status = 'Active' AND station = ?
              AND (driver_code = '' OR address = '' OR email = '' OR phone = ''
                   OR sin_encrypted IS NULL OR work_declaration_at IS NULL
                   OR contract != 'Yes' OR insurance != 'Added')`,
-        )
-          .bind(user.station)
-          .first<{ n: number }>(),
+        ).bind(user.station),
     user.isAdmin
       ? c.env.DB.prepare(
           `SELECT f.name, f.station,
@@ -104,8 +96,8 @@ dashboardRoutes.get('/', async (c) => {
                     f.oil_change_km
                   ) AS baseline_km
            FROM fleet f
-           WHERE f.ownership = 'Company'`,
-        ).all<{ name: string; station: string; latest_km: number | null; baseline_km: number | null }>()
+           WHERE f.ownership = 'Company' AND f.active = 1`,
+        )
       : c.env.DB.prepare(
           `SELECT f.name, f.station,
                   (SELECT fm.odometer FROM fleet_mileage fm WHERE fm.van_id = f.id ORDER BY fm.day DESC LIMIT 1) AS latest_km,
@@ -114,33 +106,34 @@ dashboardRoutes.get('/', async (c) => {
                     f.oil_change_km
                   ) AS baseline_km
            FROM fleet f
-           WHERE f.ownership = 'Company' AND f.station = ?`,
-        )
-          .bind(user.station)
-          .all<{ name: string; station: string; latest_km: number | null; baseline_km: number | null }>(),
-    c.env.DB.prepare('SELECT station, route_count, event_count FROM dispatch_reviews WHERE day = ?')
-      .bind(yesterday)
-      .all<{ station: string; route_count: number; event_count: number }>(),
-    c.env.DB.prepare('SELECT station, COUNT(*) AS n FROM routes WHERE day = ? GROUP BY station')
-      .bind(yesterday)
-      .all<{ station: string; n: number }>(),
-    c.env.DB.prepare('SELECT station, COUNT(*) AS n FROM route_events WHERE day = ? GROUP BY station')
-      .bind(yesterday)
-      .all<{ station: string; n: number }>(),
+           WHERE f.ownership = 'Company' AND f.active = 1 AND f.station = ?`,
+        ).bind(user.station),
+    c.env.DB.prepare('SELECT station, route_count, event_count FROM dispatch_reviews WHERE day = ?').bind(yesterday),
+    c.env.DB.prepare('SELECT station, COUNT(*) AS n FROM routes WHERE day = ? GROUP BY station').bind(yesterday),
+    c.env.DB.prepare('SELECT station, COUNT(*) AS n FROM route_events WHERE day = ? GROUP BY station').bind(yesterday),
   ]);
+
+  const activeDriversRow = activeDriversRes.results[0] as { n: number } | undefined;
+  const todayRoutesRow = todayRoutesRes.results[0] as { n: number } | undefined;
+  const pendingInvoicesRow = pendingInvoicesRes.results[0] as { n: number } | undefined;
+  const incompleteDriversRow = incompleteDriversRes.results[0] as { n: number } | undefined;
+  const oilVansRows = oilVansRes.results as { name: string; station: string; latest_km: number | null; baseline_km: number | null }[];
+  const prevReviewsRows = prevReviewsRes.results as { station: string; route_count: number; event_count: number }[];
+  const prevRouteCountsRows = prevRouteCountsRes.results as { station: string; n: number }[];
+  const prevEventCountsRows = prevEventCountsRes.results as { station: string; n: number }[];
 
   const pendingOnboarding = c.get('pendingCount');
   const sundayMissing = c.get('sundayMissingVans');
   const pendingInvoices = Number(pendingInvoicesRow?.n ?? 0);
   const incompleteDrivers = Number(incompleteDriversRow?.n ?? 0);
 
-  const overdueOilVans = oilVansRes.results.filter(
+  const overdueOilVans = oilVansRows.filter(
     (v) => v.latest_km !== null && v.baseline_km !== null && v.latest_km - v.baseline_km >= 6000,
   );
 
-  const prevReviewByStation = new Map(prevReviewsRes.results.map((r) => [r.station, r]));
-  const prevRoutesByStation = new Map(prevRouteCountsRes.results.map((r) => [r.station, Number(r.n)]));
-  const prevEventsByStation = new Map(prevEventCountsRes.results.map((r) => [r.station, Number(r.n)]));
+  const prevReviewByStation = new Map(prevReviewsRows.map((r) => [r.station, r]));
+  const prevRoutesByStation = new Map(prevRouteCountsRows.map((r) => [r.station, Number(r.n)]));
+  const prevEventsByStation = new Map(prevEventCountsRows.map((r) => [r.station, Number(r.n)]));
   const unconfirmedStations = stationsToCheck.filter((st) => {
     const routeCnt = prevRoutesByStation.get(st) ?? 0;
     const eventCnt = prevEventsByStation.get(st) ?? 0;

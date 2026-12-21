@@ -4,6 +4,9 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-18",
   "compatibility_flags": ["nodejs_compat"],
+  "placement": {
+    "mode": "smart"
+  },
   "preview_urls": false,
   "rules": [
     {
@@ -62,5 +65,8 @@
   ],
   "ai": {
     "binding": "AI"
+  },
+  "triggers": {
+    "crons": ["0 8 * * *"]
   }
 }

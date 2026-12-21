@@ -178,10 +178,17 @@
       } catch {}
     };
 
-    pollOnboarding();
-    setInterval(pollOnboarding, 30000);
+    // Delay first background poll since the server already rendered the current pending count.
+    let lastPollAt = Date.now();
+    setInterval(() => {
+      lastPollAt = Date.now();
+      pollOnboarding();
+    }, 30000);
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') pollOnboarding();
+      if (document.visibilityState === 'visible' && Date.now() - lastPollAt > 15000) {
+        lastPollAt = Date.now();
+        pollOnboarding();
+      }
     });
   }
 
@@ -198,7 +205,7 @@
     });
   }
 
-  // Loading button states for slow forms (OCR / Bulk PDF import / Personalize)
+  // Loading button states for slow forms (OCR / Bulk PDF import / Personalize / Onboarding)
   for (const form of document.querySelectorAll('form[data-loading-text]')) {
     form.addEventListener('submit', () => {
       const btn = form.querySelector('button[type="submit"], button:not([type])');
@@ -206,6 +213,14 @@
       if (btn && text) {
         btn.disabled = true;
         btn.textContent = text;
+        if (!form.querySelector('[data-loading-note]')) {
+          const note = document.createElement('p');
+          note.setAttribute('data-loading-note', '1');
+          note.setAttribute('role', 'status');
+          note.className = 'mt-2 text-xs font-medium text-brand-700';
+          note.textContent = 'Uploading securely — please keep this page open until it finishes.';
+          btn.parentElement?.appendChild(note);
+        }
       }
     });
   }
@@ -308,6 +323,79 @@
         input.files = e.dataTransfer.files;
         updateSummary();
       }
+    });
+  }
+
+  // Client-side image compression for large JPEG/PNG phone photos (> 600 KB) before upload.
+  // Keeps HEIC/PDF/small files untouched and safely falls back to the original if anything fails.
+  const MAX_COMPRESS_EDGE = 1600;
+  const COMPRESS_THRESHOLD = 600 * 1024;
+  async function compressImageFile(file) {
+    if (!file || file.size <= COMPRESS_THRESHOLD) return file;
+    if (!['image/jpeg', 'image/png'].includes(file.type)) return file;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, MAX_COMPRESS_EDGE / Math.max(bitmap.width, bitmap.height));
+      const targetW = Math.max(1, Math.round(bitmap.width * scale));
+      const targetH = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        bitmap.close?.();
+        return file;
+      }
+      ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+      bitmap.close?.();
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+      if (!blob || blob.size >= file.size) return file;
+      const outName = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+      return new File([blob], outName, { type: 'image/jpeg', lastModified: Date.now() });
+    } catch {
+      return file;
+    }
+  }
+
+  for (const input of document.querySelectorAll('input[type="file"]')) {
+    const accept = (input.getAttribute('accept') || '').toLowerCase();
+    if (!accept.includes('image/jpeg') && !accept.includes('image/png')) continue;
+    if (typeof DataTransfer === 'undefined' || typeof createImageBitmap !== 'function') continue;
+
+    input.addEventListener('change', async (e) => {
+      if (input.dataset.compressed === '1') {
+        input.dataset.compressed = '';
+        return;
+      }
+      const files = input.files ? Array.from(input.files) : [];
+      if (!files.some((f) => f.size > COMPRESS_THRESHOLD && ['image/jpeg', 'image/png'].includes(f.type))) {
+        return;
+      }
+      const statusEl = input.parentElement?.querySelector('[data-compress-status]');
+      const note =
+        statusEl ||
+        (() => {
+          const el = document.createElement('span');
+          el.setAttribute('data-compress-status', '1');
+          el.setAttribute('role', 'status');
+          el.className = 'block text-[11px] font-medium text-brand-700';
+          input.insertAdjacentElement('afterend', el);
+          return el;
+        })();
+      note.textContent = 'Optimizing photo for faster upload...';
+      const origTotal = files.reduce((s, f) => s + f.size, 0);
+      const nextFiles = await Promise.all(files.map(compressImageFile));
+      if (nextFiles.every((f, idx) => f === files[idx])) {
+        note.textContent = '';
+        return;
+      }
+      const newTotal = nextFiles.reduce((s, f) => s + f.size, 0);
+      const dt = new DataTransfer();
+      for (const f of nextFiles) dt.items.add(f);
+      input.dataset.compressed = '1';
+      input.files = dt.files;
+      note.textContent = `Photo optimized (${(origTotal / (1024 * 1024)).toFixed(1)} MB → ${(newTotal / (1024 * 1024)).toFixed(1)} MB).`;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
     });
   }
 

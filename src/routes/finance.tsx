@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import {
+  DEFAULT_COMMISSION_BPS,
   MAX_BATCH_PDF_COUNT,
   MAX_BATCH_UPLOAD_BYTES,
   STATIONS,
@@ -26,6 +27,7 @@ import { recordAudit } from '../services/audit';
 import {
   assignedVanDays,
   commissionForStation,
+  crossStationVanDays,
   invoiceMath,
   invoicePresentation,
   type InvoiceRow,
@@ -58,7 +60,12 @@ financeRoutes.get('/commission', async (c) => {
   if (!user) return c.redirect('/login');
   if (!user.isAdmin) return c.text('Admin access required.', 403);
 
-  const rates = await Promise.all(STATIONS.map((s) => commissionForStation(c.env.DB, s)));
+  const commissionRowsRes = await c.env.DB.prepare('SELECT station, basis_points FROM station_commission').all<{
+    station: Station;
+    basis_points: number;
+  }>();
+  const rateMap = new Map(commissionRowsRes.results.map((r) => [r.station, r.basis_points]));
+  const rates = STATIONS.map((s) => rateMap.get(s) ?? DEFAULT_COMMISSION_BPS[s]);
   const error = c.req.query('error');
   const success = c.req.query('success');
 
@@ -308,28 +315,37 @@ financeRoutes.get('/invoices', async (c) => {
   const selectedId = Number(c.req.query('driver')) || drivers[0]?.id;
   const selectedDriver = drivers.find((d) => d.id === selectedId) ?? null;
 
-  const [existing, suggested, defaultCommission, weekInvoicesRes] = await Promise.all([
+  const [existingRes, commissionRes, weekInvoicesRes] = await c.env.DB.batch([
     selectedDriver
-      ? c.env.DB.prepare('SELECT * FROM invoice_checks WHERE driver_id = ? AND station = ? AND week_start = ?')
-          .bind(selectedDriver.id, selectedDriver.station, week)
-          .first<InvoiceRow>()
-      : null,
+      ? c.env.DB.prepare('SELECT * FROM invoice_checks WHERE driver_id = ? AND station = ? AND week_start = ?').bind(
+          selectedDriver.id,
+          selectedDriver.station,
+          week,
+        )
+      : c.env.DB.prepare('SELECT NULL WHERE 0'),
     selectedDriver
-      ? assignedVanDays(c.env.DB, selectedDriver.id, selectedDriver.station, week)
-      : { mini_days: 0, cargo_days: 0, electric_days: 0 },
-    selectedDriver ? commissionForStation(c.env.DB, selectedDriver.station) : 1500,
+      ? c.env.DB.prepare('SELECT basis_points FROM station_commission WHERE station = ?').bind(selectedDriver.station)
+      : c.env.DB.prepare('SELECT NULL WHERE 0'),
     c.env.DB.prepare(
       `SELECT ic.*, d.name, d.driver_code, d.address
        FROM invoice_checks ic
        JOIN drivers d ON d.id = ic.driver_id
        WHERE ic.week_start = ?
        ORDER BY ic.station, d.name`,
-    )
-      .bind(week)
-      .all<InvoiceRow>(),
+    ).bind(week),
   ]);
+  const existing = (existingRes.results[0] as InvoiceRow | undefined) ?? null;
+  const defaultCommission = selectedDriver
+    ? Number((commissionRes.results[0] as { basis_points: number } | undefined)?.basis_points ?? DEFAULT_COMMISSION_BPS[selectedDriver.station])
+    : 1500;
+  const [suggested, otherStationDays] = selectedDriver
+    ? await Promise.all([
+        assignedVanDays(c.env.DB, selectedDriver.id, selectedDriver.station, week),
+        crossStationVanDays(c.env.DB, selectedDriver.id, selectedDriver.station, week),
+      ])
+    : [{ mini_days: 0, cargo_days: 0, electric_days: 0 }, []];
 
-  const rows = weekInvoicesRes.results;
+  const rows = weekInvoicesRes.results as InvoiceRow[];
   const totals = sumInvoiceMetrics(rows);
   const error = c.req.query('error');
   const success = c.req.query('success');
@@ -415,6 +431,16 @@ financeRoutes.get('/invoices', async (c) => {
             </div>
           }
         >
+          {otherStationDays.length > 0 && (
+            <Alert
+              tone="warning"
+              title="Cross-station van usage detected this week"
+              message={`${selectedDriver.name} also used a company/rental van at another station (${otherStationDays
+                .map((d) => `${d.day} · ${d.station} ${d.vehicle_type}`)
+                .join(', ')}). Confirm whether those van days belong here or on a separate station invoice.`}
+            />
+          )}
+
           {existing ? (
             <div class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm">
               <span>
@@ -1169,9 +1195,10 @@ financeRoutes.get('/reports', async (c) => {
           ? new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).toISOString().slice(0, 10)
           : `${year}-12-31`;
 
-  const [routesRes, eventsRes, reviewsRes, invoicesRes] = await Promise.all([
+  const [routesRes, eventsRes, reviewsRes, invoicesRes] = await c.env.DB.batch([
     c.env.DB.prepare(
       `SELECT r.day, r.station, r.route, r.driver_id, r.parcels, d.name AS driver_name, d.driver_code,
+              d.station AS home_station,
               f.name AS van_name, f.ownership, rp.wave, rp.duration
        FROM routes r
        JOIN drivers d ON d.id = r.driver_id
@@ -1179,66 +1206,68 @@ financeRoutes.get('/reports', async (c) => {
        LEFT JOIN route_plans rp ON rp.day = r.day AND rp.station = r.station AND rp.route = r.route
        WHERE r.day BETWEEN ? AND ?
        ORDER BY r.day, r.station, r.route`,
-    )
-      .bind(from, to)
-      .all<{
-        day: string;
-        station: Station;
-        route: string;
-        driver_id: number;
-        parcels: number;
-        driver_name: string;
-        driver_code: string;
-        van_name: string | null;
-        ownership: string | null;
-        wave: string | null;
-        duration: string | null;
-      }>(),
+    ).bind(from, to),
     c.env.DB.prepare(
-      `SELECT e.*, src.name AS source_name, src.driver_code AS source_code,
-              rec.name AS recipient_name, rec.driver_code AS recipient_code, f.name AS recipient_van_name
+      `SELECT e.*, src.name AS source_name, src.driver_code AS source_code, src.station AS source_home_station,
+              rec.name AS recipient_name, rec.driver_code AS recipient_code, rec.station AS recipient_home_station,
+              f.name AS recipient_van_name
        FROM route_events e
        JOIN drivers src ON src.id = e.source_driver_id
        LEFT JOIN drivers rec ON rec.id = e.recipient_id
        LEFT JOIN fleet f ON f.id = e.recipient_van_id
        WHERE e.day BETWEEN ? AND ?
        ORDER BY e.day, e.station, e.occurred_at, e.id`,
-    )
-      .bind(from, to)
-      .all<{
-        day: string;
-        station: Station;
-        route: string;
-        kind: 'Split' | 'Issue';
-        source_driver_id: number;
-        recipient_id: number | null;
-        parcels: number | null;
-        occurred_at: string;
-        details: string;
-        source_name: string;
-        source_code: string;
-        recipient_name: string | null;
-        recipient_code: string | null;
-        recipient_van_name: string | null;
-      }>(),
-    c.env.DB.prepare('SELECT * FROM dispatch_reviews WHERE day BETWEEN ? AND ?')
-      .bind(from, to)
-      .all<{ day: string; station: Station; supervisor_name: string; route_count: number; event_count: number }>(),
+    ).bind(from, to),
+    c.env.DB.prepare('SELECT * FROM dispatch_reviews WHERE day BETWEEN ? AND ?').bind(from, to),
     c.env.DB.prepare(
       `SELECT ic.*, d.name, d.driver_code, d.address
        FROM invoice_checks ic
        JOIN drivers d ON d.id = ic.driver_id
        WHERE ic.week_start BETWEEN ? AND ?
        ORDER BY ic.week_start, ic.station, d.name`,
-    )
-      .bind(from, to)
-      .all<InvoiceRow>(),
+    ).bind(from, to),
   ]);
 
-  const routes = routesRes.results;
-  const events = eventsRes.results;
-  const reviews = reviewsRes.results;
-  const invoices = invoicesRes.results;
+  const routes = routesRes.results as Array<{
+    day: string;
+    station: Station;
+    route: string;
+    driver_id: number;
+    parcels: number;
+    driver_name: string;
+    driver_code: string;
+    home_station: Station;
+    van_name: string | null;
+    ownership: string | null;
+    wave: string | null;
+    duration: string | null;
+  }>;
+  const events = eventsRes.results as Array<{
+    day: string;
+    station: Station;
+    route: string;
+    kind: 'Split' | 'Issue';
+    source_driver_id: number;
+    recipient_id: number | null;
+    parcels: number | null;
+    occurred_at: string;
+    details: string;
+    source_name: string;
+    source_code: string;
+    source_home_station: Station;
+    recipient_name: string | null;
+    recipient_code: string | null;
+    recipient_home_station: Station | null;
+    recipient_van_name: string | null;
+  }>;
+  const reviews = reviewsRes.results as Array<{
+    day: string;
+    station: Station;
+    supervisor_name: string;
+    route_count: number;
+    event_count: number;
+  }>;
+  const invoices = invoicesRes.results as InvoiceRow[];
 
   const dates = view === 'daily' ? [day] : view === 'weekly' ? Array.from({ length: 7 }, (_, i) => offsetDay(start, i)) : [];
   const periods: Array<{ from: string; to: string; label: string }> = dates.map((d) => ({ from: d, to: d, label: d }));
@@ -1292,34 +1321,57 @@ financeRoutes.get('/reports', async (c) => {
   // Per-driver allocation aggregation
   const byDriver = new Map<
     string,
-    { station: Station; name: string; code: string; days: Set<string>; routes: number; planned: number; out: number; received: number }
+    {
+      station: Station;
+      homeStation: Station;
+      name: string;
+      code: string;
+      days: Set<string>;
+      routes: number;
+      planned: number;
+      out: number;
+      received: number;
+    }
   >();
-  const ensureDriver = (station: Station, id: number, name: string, code: string) => {
+  const ensureDriver = (station: Station, homeStation: Station, id: number, name: string, code: string) => {
     const key = `${station}|${id}`;
     let entry = byDriver.get(key);
     if (!entry) {
-      entry = { station, name, code, days: new Set(), routes: 0, planned: 0, out: 0, received: 0 };
+      entry = { station, homeStation, name, code, days: new Set(), routes: 0, planned: 0, out: 0, received: 0 };
       byDriver.set(key, entry);
     }
     return entry;
   };
   for (const r of routes) {
-    const d = ensureDriver(r.station, r.driver_id, r.driver_name, r.driver_code);
+    const d = ensureDriver(r.station, r.home_station, r.driver_id, r.driver_name, r.driver_code);
     d.days.add(r.day);
     d.routes++;
     d.planned += r.parcels;
   }
   for (const e of events.filter((ev) => ev.kind === 'Split')) {
-    ensureDriver(e.station, e.source_driver_id, e.source_name, e.source_code).out += e.parcels ?? 0;
+    ensureDriver(e.station, e.source_home_station, e.source_driver_id, e.source_name, e.source_code).out += e.parcels ?? 0;
     if (e.recipient_id && e.recipient_name) {
-      ensureDriver(e.station, e.recipient_id, e.recipient_name, e.recipient_code ?? '').received += e.parcels ?? 0;
+      ensureDriver(
+        e.station,
+        e.recipient_home_station ?? e.station,
+        e.recipient_id,
+        e.recipient_name,
+        e.recipient_code ?? '',
+      ).received += e.parcels ?? 0;
     }
   }
   const driverRows = [...byDriver.values()]
     .sort((a, b) => a.station.localeCompare(b.station) || a.name.localeCompare(b.name))
     .map((d) => [
       d.station,
-      d.name,
+      d.homeStation !== d.station ? (
+        <span class="inline-flex flex-wrap items-center gap-1.5">
+          <span>{d.name}</span>
+          <Badge text={`from ${d.homeStation}`} tone="blue" />
+        </span>
+      ) : (
+        d.name
+      ),
       d.code || '—',
       d.days.size,
       d.routes,

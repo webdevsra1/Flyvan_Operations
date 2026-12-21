@@ -698,6 +698,35 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     });
     expect(decodeURIComponent(wedAvail.headers.get('location') ?? '')).toContain('Availability saved');
 
+    // Onboarding keeps already-approved drivers collapsed
+    const onboardingHtml = await (await admin.request('/onboarding')).text();
+    expect(onboardingHtml).toContain('Expand ▾');
+
+    // Setting fleet van 1 Inactive shows Inactive badge on /fleet and hides it from /dispatch dropdown
+    const deactivateVan = new FormData();
+    deactivateVan.set('name', 'Ottawa Van 1');
+    deactivateVan.set('station', 'Ottawa');
+    deactivateVan.set('ownership', 'Company');
+    deactivateVan.set('vehicle_type', 'Cargo');
+    deactivateVan.set('year', '2025');
+    deactivateVan.set('make', 'Mercedes');
+    deactivateVan.set('model', 'Sprinter');
+    deactivateVan.set('plate', 'FLY001');
+    deactivateVan.set('oil_change_km', '10000');
+    deactivateVan.set('active', '0');
+    expect((await admin.request('/fleet/1', { method: 'POST', multipart: deactivateVan })).status).toBe(302);
+    const fleetAfterInactive = await (await admin.request('/fleet')).text();
+    expect(fleetAfterInactive).toContain('Inactive');
+    expect(fleetAfterInactive).toContain('/fleet?show=active');
+    const fleetActiveOnly = await (await admin.request('/fleet?show=active')).text();
+    expect(fleetActiveOnly).not.toContain('id="van-1"');
+    const dispatchAfterInactive = await (await admin.request(`/dispatch?day=${weekMon}&station=Ottawa`)).text();
+    expect(dispatchAfterInactive).not.toContain('Ottawa Van 1 · Company');
+
+    // Reports tag cross-station driver allocations
+    const reportHtml = await (await admin.request(`/reports?view=daily&day=${tue}`)).text();
+    expect(reportHtml).toContain('from Ottawa');
+
     // Admin disables supervisor -> active supervisor session is immediately revoked
     await admin.request('/users/2/update', {
       method: 'POST',

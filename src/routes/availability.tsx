@@ -48,7 +48,7 @@ availabilityRoutes.get('/availability', async (c) => {
   const tomorrow = offsetDay(today, 1);
   const visibleStations = user.isAdmin ? [...STATIONS] : [user.station!];
 
-  const [tomorrowAvailRes, savedRes, assignedWeekRes, activeDriversRes] = await Promise.all([
+  const [tomorrowAvailRes, savedRes, assignedWeekRes, activeDriversRes] = await c.env.DB.batch([
     user.isAdmin
       ? c.env.DB.prepare(
           `SELECT a.station, d.name
@@ -56,34 +56,27 @@ availabilityRoutes.get('/availability', async (c) => {
            JOIN drivers d ON d.id = a.driver_id
            WHERE a.day = ? AND a.status = 'Available' AND d.status = 'Active'
            ORDER BY d.name`,
-        )
-          .bind(tomorrow)
-          .all<{ station: Station; name: string }>()
+        ).bind(tomorrow)
       : c.env.DB.prepare(
           `SELECT a.station, d.name
            FROM availability a
            JOIN drivers d ON d.id = a.driver_id
            WHERE a.day = ? AND a.station = ? AND a.status = 'Available' AND d.status = 'Active'
            ORDER BY d.name`,
-        )
-          .bind(tomorrow, user.station)
-          .all<{ station: Station; name: string }>(),
+        ).bind(tomorrow, user.station),
     c.env.DB.prepare(
       'SELECT day, station, driver_id, status FROM availability WHERE day BETWEEN ? AND ? ORDER BY day, station',
-    )
-      .bind(days[0], days[6])
-      .all<AvailabilityRow>(),
+    ).bind(days[0], days[6]),
     c.env.DB.prepare(
       'SELECT day, station, driver_id, route FROM routes WHERE day BETWEEN ? AND ?',
-    )
-      .bind(days[0], days[6])
-      .all<{ day: string; station: Station; driver_id: number; route: string }>(),
-    c.env.DB.prepare("SELECT id, name, station FROM drivers WHERE status = 'Active' ORDER BY name").all<ActiveDriverRow>(),
+    ).bind(days[0], days[6]),
+    c.env.DB.prepare("SELECT id, name, station FROM drivers WHERE status = 'Active' ORDER BY name"),
   ]);
 
-  const tomorrowAvailable = tomorrowAvailRes.results;
-  const drivers = activeDriversRes.results;
-  const saved = savedRes.results;
+  const tomorrowAvailable = tomorrowAvailRes.results as { station: Station; name: string }[];
+  const drivers = activeDriversRes.results as ActiveDriverRow[];
+  const saved = savedRes.results as AvailabilityRow[];
+  const assignedWeekRows = assignedWeekRes.results as { day: string; station: Station; driver_id: number; route: string }[];
 
   const statusByKey = new Map<string, string>();
   const savedStationsByDriver = new Map<number, Set<Station>>();
@@ -98,7 +91,7 @@ availabilityRoutes.get('/availability', async (c) => {
   }
 
   const assignedByKey = new Map<string, string>();
-  for (const r of assignedWeekRes.results) {
+  for (const r of assignedWeekRows) {
     assignedByKey.set(`${r.driver_id}|${r.station}|${r.day}`, r.route);
   }
 
@@ -340,21 +333,19 @@ availabilityRoutes.post('/availability', async (c) => {
     // Prevent double-booking a driver as Available at two stations on the same day
     const requestedAvailableDays = dates.filter((d) => String(body[d]) === 'Available');
     if (requestedAvailableDays.length > 0) {
-      const [otherAvailRes, otherRoutesRes] = await Promise.all([
+      const [otherAvailRes, otherRoutesRes] = await c.env.DB.batch([
         c.env.DB.prepare(
           "SELECT day, station FROM availability WHERE driver_id = ? AND station != ? AND status = 'Available' AND day BETWEEN ? AND ?",
-        )
-          .bind(driverId, station, dates[0], dates[6])
-          .all<{ day: string; station: Station }>(),
+        ).bind(driverId, station, dates[0], dates[6]),
         c.env.DB.prepare(
           'SELECT day, station, route FROM routes WHERE driver_id = ? AND station != ? AND day BETWEEN ? AND ?',
-        )
-          .bind(driverId, station, dates[0], dates[6])
-          .all<{ day: string; station: Station; route: string }>(),
+        ).bind(driverId, station, dates[0], dates[6]),
       ]);
+      const otherAvailRows = otherAvailRes.results as { day: string; station: Station }[];
+      const otherRouteRows = otherRoutesRes.results as { day: string; station: Station; route: string }[];
 
       for (const d of requestedAvailableDays) {
-        const routeConflict = otherRoutesRes.results.find((r) => r.day === d);
+        const routeConflict = otherRouteRows.find((r) => r.day === d);
         if (routeConflict) {
           return c.redirect(
             `/availability?day=${week}&error=${encodeURIComponent(
@@ -362,7 +353,7 @@ availabilityRoutes.post('/availability', async (c) => {
             )}`,
           );
         }
-        const availConflict = otherAvailRes.results.find((a) => a.day === d);
+        const availConflict = otherAvailRows.find((a) => a.day === d);
         if (availConflict) {
           return c.redirect(
             `/availability?day=${week}&error=${encodeURIComponent(
@@ -396,18 +387,16 @@ availabilityRoutes.post('/availability', async (c) => {
 
   let overriddenStations: Station[] = [];
   if (singleStatus === 'Available') {
-    const [otherRoute, otherAvailRes] = await Promise.all([
+    const [otherRouteRes, otherAvailRes] = await c.env.DB.batch([
       c.env.DB.prepare(
         'SELECT station, route FROM routes WHERE day = ? AND driver_id = ? AND station != ? LIMIT 1',
-      )
-        .bind(singleDate, driverId, station)
-        .first<{ station: Station; route: string }>(),
+      ).bind(singleDate, driverId, station),
       c.env.DB.prepare(
         'SELECT station, status FROM availability WHERE day = ? AND driver_id = ? AND station != ?',
-      )
-        .bind(singleDate, driverId, station)
-        .all<{ station: Station; status: string }>(),
+      ).bind(singleDate, driverId, station),
     ]);
+    const otherRoute = otherRouteRes.results[0] as { station: Station; route: string } | undefined;
+    const otherAvailRows = otherAvailRes.results as { station: Station; status: string }[];
 
     if (otherRoute) {
       return c.redirect(
@@ -418,9 +407,9 @@ availabilityRoutes.post('/availability', async (c) => {
     }
 
     const otherStationsToBlock = STATIONS.filter(
-      (s) => s !== station && (activeDriver.station === s || otherAvailRes.results.some((r) => r.station === s)),
+      (s) => s !== station && (activeDriver.station === s || otherAvailRows.some((r) => r.station === s)),
     );
-    overriddenStations = otherAvailRes.results
+    overriddenStations = otherAvailRows
       .filter((r) => r.status === 'Available')
       .map((r) => r.station);
 

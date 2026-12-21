@@ -70,26 +70,15 @@ interface RouteEventRow {
   recipient_van_name: string | null;
 }
 
-async function loadCurrentReviews(
-  db: D1Database,
+function resolveCurrentReviewsFromRows(
   days: [string, string],
-  station: Station,
-): Promise<[DispatchReviewRow | null, DispatchReviewRow | null]> {
-  const [reviewsRes, routeCountsRes, eventCountsRes] = await Promise.all([
-    db.prepare('SELECT * FROM dispatch_reviews WHERE station = ? AND day IN (?, ?)')
-      .bind(station, days[0], days[1])
-      .all<DispatchReviewRow>(),
-    db.prepare('SELECT day, COUNT(*) AS n FROM routes WHERE station = ? AND day IN (?, ?) GROUP BY day')
-      .bind(station, days[0], days[1])
-      .all<{ day: string; n: number }>(),
-    db.prepare('SELECT day, COUNT(*) AS n FROM route_events WHERE station = ? AND day IN (?, ?) GROUP BY day')
-      .bind(station, days[0], days[1])
-      .all<{ day: string; n: number }>(),
-  ]);
-
-  const routeMap = new Map(routeCountsRes.results.map((r) => [r.day, Number(r.n)]));
-  const eventMap = new Map(eventCountsRes.results.map((r) => [r.day, Number(r.n)]));
-  const reviewMap = new Map(reviewsRes.results.map((r) => [r.day, r]));
+  reviews: DispatchReviewRow[],
+  routeCounts: { day: string; n: number }[],
+  eventCounts: { day: string; n: number }[],
+): [DispatchReviewRow | null, DispatchReviewRow | null] {
+  const routeMap = new Map(routeCounts.map((r) => [r.day, Number(r.n)]));
+  const eventMap = new Map(eventCounts.map((r) => [r.day, Number(r.n)]));
+  const reviewMap = new Map(reviews.map((r) => [r.day, r]));
 
   const resolve = (day: string): DispatchReviewRow | null => {
     const rev = reviewMap.get(day);
@@ -104,11 +93,14 @@ async function loadCurrentReviews(
 }
 
 async function isReviewCurrent(db: D1Database, day: string, station: Station): Promise<DispatchReviewRow | null> {
-  const [review, routeCount, eventCount] = await Promise.all([
-    db.prepare('SELECT * FROM dispatch_reviews WHERE day = ? AND station = ?').bind(day, station).first<DispatchReviewRow>(),
-    db.prepare('SELECT COUNT(*) AS n FROM routes WHERE day = ? AND station = ?').bind(day, station).first<{ n: number }>(),
-    db.prepare('SELECT COUNT(*) AS n FROM route_events WHERE day = ? AND station = ?').bind(day, station).first<{ n: number }>(),
+  const [reviewRes, routeCountRes, eventCountRes] = await db.batch([
+    db.prepare('SELECT * FROM dispatch_reviews WHERE day = ? AND station = ?').bind(day, station),
+    db.prepare('SELECT COUNT(*) AS n FROM routes WHERE day = ? AND station = ?').bind(day, station),
+    db.prepare('SELECT COUNT(*) AS n FROM route_events WHERE day = ? AND station = ?').bind(day, station),
   ]);
+  const review = reviewRes.results[0] as DispatchReviewRow | undefined;
+  const routeCount = routeCountRes.results[0] as { n: number } | undefined;
+  const eventCount = eventCountRes.results[0] as { n: number } | undefined;
 
   if (!review) return null;
   if (review.route_count !== Number(routeCount?.n ?? 0) || review.event_count !== Number(eventCount?.n ?? 0)) {
@@ -200,11 +192,11 @@ dispatchRoutes.get('/dispatch', async (c) => {
     assignedRes,
     eventsRes,
     plansRes,
-    [prevReview, currReview],
-  ] = await Promise.all([
-    c.env.DB.prepare('SELECT id, name, ownership FROM fleet WHERE station = ? ORDER BY name')
-      .bind(station)
-      .all<{ id: number; name: string; ownership: string }>(),
+    reviewsRes,
+    reviewRouteCountsRes,
+    reviewEventCountsRes,
+  ] = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT id, name, ownership FROM fleet WHERE station = ? AND active = 1 ORDER BY name').bind(station),
     c.env.DB.prepare(
       `SELECT d.id, d.name, d.driver_code, d.station AS home_station, COALESCE(a.status, 'Unconfirmed') AS availability
        FROM drivers d
@@ -212,19 +204,13 @@ dispatchRoutes.get('/dispatch', async (c) => {
        WHERE d.status = 'Active'
          AND (d.station = ? OR a.status = 'Available')
        ORDER BY d.name`,
-    )
-      .bind(date, station, station)
-      .all<{ id: number; name: string; driver_code: string; home_station: Station; availability: string }>(),
+    ).bind(date, station, station),
     c.env.DB.prepare(
       "SELECT driver_id, station FROM availability WHERE day = ? AND station != ? AND status = 'Available'",
-    )
-      .bind(date, station)
-      .all<{ driver_id: number; station: Station }>(),
+    ).bind(date, station),
     c.env.DB.prepare(
       'SELECT driver_id, station, route FROM routes WHERE day = ? AND station != ?',
-    )
-      .bind(date, station)
-      .all<{ driver_id: number; station: Station; route: string }>(),
+    ).bind(date, station),
     c.env.DB.prepare(
       `SELECT r.*, d.name AS driver_name, d.driver_code, f.name AS van_name
        FROM routes r
@@ -232,9 +218,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
        LEFT JOIN fleet f ON f.id = r.van_id
        WHERE r.day = ? AND r.station = ?
        ORDER BY r.route`,
-    )
-      .bind(date, station)
-      .all<AssignedRouteRow>(),
+    ).bind(date, station),
     c.env.DB.prepare(
       `SELECT e.*, src.name AS source_name, rec.name AS recipient_name, f.name AS recipient_van_name
        FROM route_events e
@@ -243,17 +227,29 @@ dispatchRoutes.get('/dispatch', async (c) => {
        LEFT JOIN fleet f ON f.id = e.recipient_van_id
        WHERE e.day = ? AND e.station = ?
        ORDER BY e.occurred_at, e.id`,
-    )
-      .bind(date, station)
-      .all<RouteEventRow>(),
-    c.env.DB.prepare('SELECT * FROM route_plans WHERE day = ? AND station = ? ORDER BY route')
-      .bind(date, station)
-      .all<RoutePlanRow>(),
-    loadCurrentReviews(c.env.DB, [yesterday, date], station),
+    ).bind(date, station),
+    c.env.DB.prepare('SELECT * FROM route_plans WHERE day = ? AND station = ? ORDER BY route').bind(date, station),
+    c.env.DB.prepare('SELECT * FROM dispatch_reviews WHERE station = ? AND day IN (?, ?)').bind(station, yesterday, date),
+    c.env.DB.prepare('SELECT day, COUNT(*) AS n FROM routes WHERE station = ? AND day IN (?, ?) GROUP BY day').bind(station, yesterday, date),
+    c.env.DB.prepare('SELECT day, COUNT(*) AS n FROM route_events WHERE station = ? AND day IN (?, ?) GROUP BY day').bind(station, yesterday, date),
   ]);
 
-  const otherAvailByDriver = new Map(otherAvailRes.results.map((r) => [r.driver_id, r.station]));
-  const otherRouteByDriver = new Map(otherRoutesRes.results.map((r) => [r.driver_id, r]));
+  const vansRows = vansRes.results as { id: number; name: string; ownership: string }[];
+  const activeDriverRows = driversRes.results as { id: number; name: string; driver_code: string; home_station: Station; availability: string }[];
+  const otherAvailRows = otherAvailRes.results as { driver_id: number; station: Station }[];
+  const otherRouteRows = otherRoutesRes.results as { driver_id: number; station: Station; route: string }[];
+  const assignedRows = assignedRes.results as AssignedRouteRow[];
+  const eventRows = eventsRes.results as RouteEventRow[];
+  const planRows = plansRes.results as RoutePlanRow[];
+  const [prevReview, currReview] = resolveCurrentReviewsFromRows(
+    [yesterday, date],
+    reviewsRes.results as DispatchReviewRow[],
+    reviewRouteCountsRes.results as { day: string; n: number }[],
+    reviewEventCountsRes.results as { day: string; n: number }[],
+  );
+
+  const otherAvailByDriver = new Map(otherAvailRows.map((r) => [r.driver_id, r.station]));
+  const otherRouteByDriver = new Map(otherRouteRows.map((r) => [r.driver_id, r]));
   const driverOptionLabel = (d: {
     id: number;
     name: string;
@@ -273,8 +269,8 @@ dispatchRoutes.get('/dispatch', async (c) => {
     return `${d.name}${codePart} · ${d.availability}${originPart}${conflictPart}`;
   };
 
-  const plans = [...plansRes.results];
-  for (const r of assignedRes.results) {
+  const plans = [...planRows];
+  for (const r of assignedRows) {
     if (!plans.some((p) => p.route === r.route)) {
       plans.push({
         day: r.day,
@@ -295,10 +291,10 @@ dispatchRoutes.get('/dispatch', async (c) => {
 
   const ready = Boolean(prevReview);
   const heading = `Flyvan - ${station === 'Ottawa' ? 'OTTA' : 'PEMB'}\n${date}\n\n`;
-  const clientRows = assignedRes.results.map(
+  const clientRows = assignedRows.map(
     (r) => `${routeDisplayNumber(r.route)} - ${r.driver_name} (${r.driver_code || 'ID not entered'})`,
   );
-  const driverRows = assignedRes.results.map((r, i) => `${clientRows[i]} - ${r.van_name ?? 'Own Van'}`);
+  const driverRows = assignedRows.map((r, i) => `${clientRows[i]} - ${r.van_name ?? 'Own Van'}`);
 
   const error = c.req.query('error');
   const success = c.req.query('success');
@@ -335,12 +331,12 @@ dispatchRoutes.get('/dispatch', async (c) => {
         <div class="mt-4 grid gap-3 sm:grid-cols-3">
           <StatCard
             label="Available Drivers"
-            value={driversRes.results.filter((d) => d.availability === 'Available').length}
+            value={activeDriverRows.filter((d) => d.availability === 'Available').length}
             tone="success"
           />
           <StatCard
             label="Assigned / Planned Routes"
-            value={`${assignedRes.results.length} / ${plans.length}`}
+            value={`${assignedRows.length} / ${plans.length}`}
             tone="brand"
           />
           <StatCard
@@ -422,7 +418,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
                 <Field label="Driver" className="sm:col-span-2">
                   <select name="driver_id">
                     <option value="unassigned">Unassigned</option>
-                    {driversRes.results.map((d) => (
+                    {activeDriverRows.map((d) => (
                       <option value={String(d.id)}>{driverOptionLabel(d)}</option>
                     ))}
                   </select>
@@ -430,7 +426,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
                 <Field label="Vehicle" className="sm:col-span-2">
                   <select name="van_id">
                     <option value="own">Own van</option>
-                    {vansRes.results.map((v) => (
+                    {vansRows.map((v) => (
                       <option value={String(v.id)}>
                         {v.name} · {v.ownership}
                       </option>
@@ -468,8 +464,8 @@ dispatchRoutes.get('/dispatch', async (c) => {
         ) : (
           <div class="space-y-2">
             {plans.map((plan) => {
-              const assignment = assignedRes.results.find((r) => r.route === plan.route);
-              const handedOff = eventsRes.results
+              const assignment = assignedRows.find((r) => r.route === plan.route);
+              const handedOff = eventRows
                 .filter((e) => e.kind === 'Split' && e.route === plan.route)
                 .reduce((sum, e) => sum + (e.parcels ?? 0), 0);
 
@@ -500,12 +496,12 @@ dispatchRoutes.get('/dispatch', async (c) => {
                       <Field label="Driver" className="sm:col-span-2">
                         <select name="driver_id">
                           <option value="unassigned" selected={!assignment}>Unassigned</option>
-                          {driversRes.results.map((d) => (
+                          {activeDriverRows.map((d) => (
                             <option value={String(d.id)} selected={assignment?.driver_id === d.id}>
                               {driverOptionLabel(d)}
                             </option>
                           ))}
-                          {assignment && !driversRes.results.some((d) => d.id === assignment.driver_id) && (
+                          {assignment && !activeDriverRows.some((d) => d.id === assignment.driver_id) && (
                             <option value={String(assignment.driver_id)} selected>
                               {assignment.driver_name} (inactive)
                             </option>
@@ -515,7 +511,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
                       <Field label="Vehicle" className="sm:col-span-2">
                         <select name="van_id">
                           <option value="own" selected={!assignment?.van_id}>Own van</option>
-                          {vansRes.results.map((v) => (
+                          {vansRows.map((v) => (
                             <option value={String(v.id)} selected={assignment?.van_id === v.id}>
                               {v.name} · {v.ownership}
                             </option>
@@ -551,7 +547,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
       </Card>
 
       <div class="grid gap-6 lg:grid-cols-2">
-        <Card title="3A. Client Group WhatsApp List" subtitle={`${assignedRes.results.length} assigned routes`}>
+        <Card title="3A. Client Group WhatsApp List" subtitle={`${assignedRows.length} assigned routes`}>
           <textarea id="client-whatsapp-list" readonly rows={7} class="font-mono text-xs">
             {heading + clientRows.join('\n')}
           </textarea>
@@ -583,9 +579,9 @@ dispatchRoutes.get('/dispatch', async (c) => {
           <Badge text={currReview ? 'Confirmed' : 'Awaiting Confirmation'} tone={currReview ? 'green' : 'amber'} />
         }
       >
-        {eventsRes.results.length > 0 && (
+        {eventRows.length > 0 && (
           <div class="mb-5 space-y-2">
-            {eventsRes.results.map((e) => (
+            {eventRows.map((e) => (
               <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm">
                 <div class="flex flex-wrap items-center gap-2">
                   <Badge text={e.kind} tone={e.kind === 'Split' ? 'amber' : 'red'} />
@@ -604,13 +600,13 @@ dispatchRoutes.get('/dispatch', async (c) => {
           </div>
         )}
 
-        {assignedRes.results.length > 0 ? (
+        {assignedRows.length > 0 ? (
           <form method="post" action="/dispatch/event" class="mb-6 grid gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-2 lg:grid-cols-3">
             <input type="hidden" name="day" value={date} />
             <input type="hidden" name="station" value={station} />
             <Field label="Route" required>
               <select name="route">
-                {assignedRes.results.map((r) => (
+                {assignedRows.map((r) => (
                   <option value={r.route}>{routeDisplayNumber(r.route)} · {r.driver_name}</option>
                 ))}
               </select>
@@ -629,7 +625,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
               <Field label="Receiving Driver">
                 <select name="recipient_id">
                   <option value="">Select receiving driver</option>
-                  {driversRes.results.map((d) => (
+                  {activeDriverRows.map((d) => (
                     <option value={String(d.id)}>
                       {d.name}
                       {d.home_station !== station ? ` · from ${d.home_station}` : ''}
@@ -640,7 +636,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
               <Field label="Receiving Vehicle">
                 <select name="recipient_van_id">
                   <option value="own">Own van</option>
-                  {vansRes.results.map((v) => (
+                  {vansRows.map((v) => (
                     <option value={String(v.id)}>{v.name} · {v.ownership}</option>
                   ))}
                 </select>
@@ -893,7 +889,7 @@ dispatchRoutes.post('/dispatch', async (c) => {
   const van =
     vanRaw === 'own'
       ? null
-      : await c.env.DB.prepare('SELECT id FROM fleet WHERE id = ? AND station = ?')
+      : await c.env.DB.prepare('SELECT id FROM fleet WHERE id = ? AND station = ? AND active = 1')
           .bind(Number(vanRaw), station)
           .first<{ id: number }>();
 
@@ -920,18 +916,16 @@ dispatchRoutes.post('/dispatch', async (c) => {
       );
     }
 
-    const [otherRoute, otherAvail] = await Promise.all([
+    const [otherRouteRes, otherAvailRes] = await c.env.DB.batch([
       c.env.DB.prepare(
         'SELECT station, route FROM routes WHERE day = ? AND driver_id = ? AND station != ? LIMIT 1',
-      )
-        .bind(day, driverId, station)
-        .first<{ station: Station; route: string }>(),
+      ).bind(day, driverId, station),
       c.env.DB.prepare(
         "SELECT station FROM availability WHERE day = ? AND driver_id = ? AND station != ? AND status = 'Available' LIMIT 1",
-      )
-        .bind(day, driverId, station)
-        .first<{ station: Station }>(),
+      ).bind(day, driverId, station),
     ]);
+    const otherRoute = otherRouteRes.results[0] as { station: Station; route: string } | undefined;
+    const otherAvail = otherAvailRes.results[0] as { station: Station } | undefined;
 
     if (otherRoute) {
       return c.redirect(
@@ -962,19 +956,16 @@ dispatchRoutes.post('/dispatch', async (c) => {
   const oldRoute = String(body.original_route ?? '').trim();
   const targetLookup = oldRoute || row.route;
 
-  const [splitRow, hasEvents, existingAssignment] = await Promise.all([
+  const [splitRowRes, hasEventsRes, existingAssignmentRes] = await c.env.DB.batch([
     c.env.DB.prepare(
       "SELECT COALESCE(SUM(parcels), 0) AS n FROM route_events WHERE day = ? AND station = ? AND route = ? AND kind = 'Split'",
-    )
-      .bind(day, station, targetLookup)
-      .first<{ n: number }>(),
-    c.env.DB.prepare('SELECT 1 FROM route_events WHERE day = ? AND station = ? AND route = ? LIMIT 1')
-      .bind(day, station, targetLookup)
-      .first(),
-    c.env.DB.prepare('SELECT driver_id FROM routes WHERE day = ? AND station = ? AND route = ?')
-      .bind(day, station, targetLookup)
-      .first<{ driver_id: number }>(),
+    ).bind(day, station, targetLookup),
+    c.env.DB.prepare('SELECT 1 FROM route_events WHERE day = ? AND station = ? AND route = ? LIMIT 1').bind(day, station, targetLookup),
+    c.env.DB.prepare('SELECT driver_id FROM routes WHERE day = ? AND station = ? AND route = ?').bind(day, station, targetLookup),
   ]);
+  const splitRow = splitRowRes.results[0] as { n: number } | undefined;
+  const hasEvents = hasEventsRes.results[0];
+  const existingAssignment = existingAssignmentRes.results[0] as { driver_id: number } | undefined;
 
   if (row.parcels < Number(splitRow?.n ?? 0)) {
     return c.redirect(dispatchUrl(day, station, '&error=' + encodeURIComponent('Route parcels cannot be less than already transferred parcels.')));
@@ -1118,7 +1109,7 @@ dispatchRoutes.post('/dispatch/event', async (c) => {
     }
 
     if (vanChoice !== 'own') {
-      const van = await c.env.DB.prepare('SELECT id FROM fleet WHERE id = ? AND station = ?')
+      const van = await c.env.DB.prepare('SELECT id FROM fleet WHERE id = ? AND station = ? AND active = 1')
         .bind(Number(vanChoice), station)
         .first<{ id: number }>();
       if (!van) {
@@ -1188,10 +1179,12 @@ dispatchRoutes.post('/dispatch/confirm', async (c) => {
     return c.redirect('/dispatch?error=' + encodeURIComponent('Confirm the checklist and enter supervisor name.'));
   }
 
-  const [routeCount, eventCount] = await Promise.all([
-    c.env.DB.prepare('SELECT COUNT(*) AS n FROM routes WHERE day = ? AND station = ?').bind(day, station).first<{ n: number }>(),
-    c.env.DB.prepare('SELECT COUNT(*) AS n FROM route_events WHERE day = ? AND station = ?').bind(day, station).first<{ n: number }>(),
+  const [routeCountRes, eventCountRes] = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM routes WHERE day = ? AND station = ?').bind(day, station),
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM route_events WHERE day = ? AND station = ?').bind(day, station),
   ]);
+  const routeCount = routeCountRes.results[0] as { n: number } | undefined;
+  const eventCount = eventCountRes.results[0] as { n: number } | undefined;
 
   await c.env.DB.prepare(
     `INSERT INTO dispatch_reviews (day, station, confirmed_at, supervisor_name, confirmed_by, route_count, event_count)

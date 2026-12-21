@@ -33,6 +33,7 @@ interface FleetRow {
   oil_change_km: number | null;
   registration_format: string | null;
   registration_r2_key: string | null;
+  active: number;
 }
 
 interface MileageRow {
@@ -69,12 +70,10 @@ fleetRoutes.get('/fleet', async (c) => {
   const today = dayNow();
   const defaultSunday = weekdayIndex(today) === 6 ? today : offsetDay(weekStart(today), -1);
 
-  const [vansRes, ownedVansRes, mileageAllRes, repairsAllRes, lastOilRes] = await Promise.all([
+  const [vansRes, ownedVansRes, mileageAllRes, repairsAllRes, lastOilRes] = await c.env.DB.batch([
     user.isAdmin
-      ? c.env.DB.prepare('SELECT * FROM fleet ORDER BY station, name').all<FleetRow>()
-      : c.env.DB.prepare('SELECT * FROM fleet WHERE station = ? ORDER BY name')
-          .bind(user.station)
-          .all<FleetRow>(),
+      ? c.env.DB.prepare('SELECT * FROM fleet ORDER BY station, name')
+      : c.env.DB.prepare('SELECT * FROM fleet WHERE station = ? ORDER BY name').bind(user.station),
     user.isAdmin
       ? c.env.DB.prepare(
           `SELECT d.id AS driver_id, d.name, d.driver_code, d.phone, d.email, d.station,
@@ -83,7 +82,7 @@ fleetRoutes.get('/fleet', async (c) => {
            JOIN drivers d ON d.id = dv.driver_id
            WHERE dv.stage = 'approved' AND dv.choice = 'own'
            ORDER BY d.station, d.name`,
-        ).all<OwnedVanRow>()
+        )
       : c.env.DB.prepare(
           `SELECT d.id AS driver_id, d.name, d.driver_code, d.phone, d.email, d.station,
                   dv.make, dv.model, dv.year, dv.plate, dv.format, dv.r2_key
@@ -91,9 +90,7 @@ fleetRoutes.get('/fleet', async (c) => {
            JOIN drivers d ON d.id = dv.driver_id
            WHERE dv.stage = 'approved' AND dv.choice = 'own' AND d.station = ?
            ORDER BY d.name`,
-        )
-          .bind(user.station)
-          .all<OwnedVanRow>(),
+        ).bind(user.station),
     user.isAdmin
       ? c.env.DB.prepare(
           `SELECT fm.van_id, fm.day, fm.odometer
@@ -103,7 +100,7 @@ fleetRoutes.get('/fleet', async (c) => {
            ) fm
            WHERE fm.rn <= 12
            ORDER BY fm.van_id, fm.day DESC`,
-        ).all<MileageRow & { van_id: number }>()
+        )
       : c.env.DB.prepare(
           `SELECT fm.van_id, fm.day, fm.odometer
            FROM (
@@ -114,9 +111,7 @@ fleetRoutes.get('/fleet', async (c) => {
            ) fm
            WHERE fm.rn <= 12
            ORDER BY fm.van_id, fm.day DESC`,
-        )
-          .bind(user.station)
-          .all<MileageRow & { van_id: number }>(),
+        ).bind(user.station),
     user.isAdmin
       ? c.env.DB.prepare(
           `SELECT fr.van_id, fr.day, fr.kind, fr.odometer, fr.notes
@@ -126,7 +121,7 @@ fleetRoutes.get('/fleet', async (c) => {
            ) fr
            WHERE fr.rn <= 12
            ORDER BY fr.van_id, fr.day DESC`,
-        ).all<RepairRow & { van_id: number }>()
+        )
       : c.env.DB.prepare(
           `SELECT fr.van_id, fr.day, fr.kind, fr.odometer, fr.notes
            FROM (
@@ -137,9 +132,7 @@ fleetRoutes.get('/fleet', async (c) => {
            ) fr
            WHERE fr.rn <= 12
            ORDER BY fr.van_id, fr.day DESC`,
-        )
-          .bind(user.station)
-          .all<RepairRow & { van_id: number }>(),
+        ).bind(user.station),
     user.isAdmin
       ? c.env.DB.prepare(
           `SELECT fo.van_id, fo.odometer
@@ -149,7 +142,7 @@ fleetRoutes.get('/fleet', async (c) => {
              WHERE kind = 'Oil change'
            ) fo
            WHERE fo.rn = 1`,
-        ).all<{ van_id: number; odometer: number }>()
+        )
       : c.env.DB.prepare(
           `SELECT fo.van_id, fo.odometer
            FROM (
@@ -159,17 +152,18 @@ fleetRoutes.get('/fleet', async (c) => {
              WHERE r.kind = 'Oil change' AND f.station = ?
            ) fo
            WHERE fo.rn = 1`,
-        )
-          .bind(user.station)
-          .all<{ van_id: number; odometer: number }>(),
+        ).bind(user.station),
   ]);
 
-  const vans = vansRes.results;
-  const ownedVans = ownedVansRes.results;
-  const lastOilByVan = new Map(lastOilRes.results.map((r) => [r.van_id, r.odometer]));
+  const vans = vansRes.results as FleetRow[];
+  const ownedVans = ownedVansRes.results as OwnedVanRow[];
+  const mileageAllRows = mileageAllRes.results as (MileageRow & { van_id: number })[];
+  const repairsAllRows = repairsAllRes.results as (RepairRow & { van_id: number })[];
+  const lastOilRows = lastOilRes.results as { van_id: number; odometer: number }[];
+  const lastOilByVan = new Map(lastOilRows.map((r) => [r.van_id, r.odometer]));
 
   const mileageByVan = new Map<number, MileageRow[]>();
-  for (const m of mileageAllRes.results) {
+  for (const m of mileageAllRows) {
     let list = mileageByVan.get(m.van_id);
     if (!list) {
       list = [];
@@ -179,7 +173,7 @@ fleetRoutes.get('/fleet', async (c) => {
   }
 
   const repairsByVan = new Map<number, RepairRow[]>();
-  for (const r of repairsAllRes.results) {
+  for (const r of repairsAllRows) {
     let list = repairsByVan.get(r.van_id);
     if (!list) {
       list = [];
@@ -197,7 +191,7 @@ fleetRoutes.get('/fleet', async (c) => {
     const distance =
       latestMileage && baseline !== null && baseline !== undefined ? latestMileage.odometer - baseline : null;
     const missingSunday =
-      v.ownership === 'Company' && isSunday && !mileage.some((m) => m.day === today);
+      v.active === 1 && v.ownership === 'Company' && isSunday && !mileage.some((m) => m.day === today);
 
     return {
       van: v,
@@ -211,6 +205,15 @@ fleetRoutes.get('/fleet', async (c) => {
 
   const error = c.req.query('error');
   const success = c.req.query('success');
+  const statusFilter = c.req.query('show') ?? 'all';
+  const activeCount = vanDetails.filter((item) => item.van.active === 1).length;
+  const inactiveCount = vanDetails.length - activeCount;
+  const visibleVans =
+    statusFilter === 'active'
+      ? vanDetails.filter((item) => item.van.active === 1)
+      : statusFilter === 'inactive'
+        ? vanDetails.filter((item) => item.van.active === 0)
+        : vanDetails;
 
   return c.html(
     <Layout
@@ -273,8 +276,32 @@ fleetRoutes.get('/fleet', async (c) => {
         </form>
       </Card>
 
+      {inactiveCount > 0 && (
+        <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter fleet vans by status">
+          {[
+            ['all', `All (${vanDetails.length})`],
+            ['active', `Active (${activeCount})`],
+            ['inactive', `Inactive (${inactiveCount})`],
+          ].map(([key, label]) => {
+            const active = statusFilter === key;
+            return (
+              <a
+                href={key === 'all' ? '/fleet' : `/fleet?show=${key}`}
+                class={`rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                  active
+                    ? 'border-brand-300 bg-brand-50 text-brand-700'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {label}
+              </a>
+            );
+          })}
+        </div>
+      )}
+
       <div class="space-y-4">
-        {vanDetails.map(({ van: v, mileage, repairs, latestMileage, distance, missingSunday }) => (
+        {visibleVans.map(({ van: v, mileage, repairs, latestMileage, distance, missingSunday }) => (
           <section id={`van-${v.id}`} class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
             <div class="flex flex-wrap items-start justify-between gap-3">
               <div>
@@ -283,6 +310,7 @@ fleetRoutes.get('/fleet', async (c) => {
                   <Badge text={v.station} tone="purple" />
                   <Badge text={v.ownership} tone={v.ownership === 'Company' ? 'blue' : 'slate'} />
                   <Badge text={v.vehicle_type} tone="slate" />
+                  {v.active === 0 && <Badge text="Inactive" tone="red" />}
                 </div>
                 <p class="mt-1 text-sm text-slate-600">
                   {v.year} {v.make} {v.model} · Plate <span class="font-mono font-semibold">{v.plate}</span>
@@ -319,6 +347,7 @@ fleetRoutes.get('/fleet', async (c) => {
                       <a href={`/fleet/${v.id}/registration?preview=1`} target="_blank" rel="noopener" class="block">
                         <img
                           loading="lazy"
+                          decoding="async"
                           alt={`${v.name} registration`}
                           src={`/fleet/${v.id}/registration?preview=1`}
                           class="max-h-72 w-full max-w-md rounded-xl border border-slate-200 bg-slate-100 object-contain"
@@ -464,7 +493,13 @@ fleetRoutes.get('/fleet', async (c) => {
                   <Field label="Last Oil Change (km)">
                     <input name="oil_change_km" type="number" min={0} max={9999999} value={v.oil_change_km !== null ? String(v.oil_change_km) : ''} />
                   </Field>
-                  <Field label="Replace Registration Photo" className="sm:col-span-2 lg:col-span-3">
+                  <Field label="Status">
+                    <select name="active">
+                      <option value="1" selected={v.active === 1}>Active</option>
+                      <option value="0" selected={v.active === 0}>Inactive (Hidden from dispatch)</option>
+                    </select>
+                  </Field>
+                  <Field label="Replace Registration Photo" className="sm:col-span-2 lg:col-span-2">
                     <input name="registration" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" />
                   </Field>
                   <div class="flex justify-end border-t border-slate-100 pt-3 sm:col-span-2 lg:col-span-4">
@@ -544,6 +579,7 @@ fleetRoutes.get('/fleet', async (c) => {
                             >
                               <img
                                 loading="lazy"
+                                decoding="async"
                                 alt={`${d.name} vehicle registration`}
                                 src={`/drivers/${d.driver_id}/registration/approved?preview=1`}
                                 class="max-h-72 w-full object-contain bg-slate-100"
@@ -689,19 +725,20 @@ async function handleSaveFleet(c: AppContext, id: number | null) {
   }
 
   const oilKm = ownership === 'Company' && oilText ? Number(oilText) : null;
+  const activeVal = existing ? (str('active') === '0' ? 0 : 1) : 1;
   let vanId = id;
 
   if (existing && vanId) {
     await c.env.DB.prepare(
-      'UPDATE fleet SET name = ?, station = ?, ownership = ?, vehicle_type = ?, make = ?, model = ?, year = ?, plate = ?, oil_change_km = ? WHERE id = ?',
+      'UPDATE fleet SET name = ?, station = ?, ownership = ?, vehicle_type = ?, make = ?, model = ?, year = ?, plate = ?, oil_change_km = ?, active = ? WHERE id = ?',
     )
-      .bind(name, station, ownership, vehicleType, make, model, yearVal, plate, oilKm, vanId)
+      .bind(name, station, ownership, vehicleType, make, model, yearVal, plate, oilKm, activeVal, vanId)
       .run();
   } else {
     const res = await c.env.DB.prepare(
-      'INSERT INTO fleet (name, station, ownership, vehicle_type, make, model, year, plate, oil_change_km, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO fleet (name, station, ownership, vehicle_type, make, model, year, plate, oil_change_km, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
-      .bind(name, station, ownership, vehicleType, make, model, yearVal, plate, oilKm, new Date().toISOString())
+      .bind(name, station, ownership, vehicleType, make, model, yearVal, plate, oilKm, 1, new Date().toISOString())
       .run();
     vanId = Number(res.meta.last_row_id);
   }
@@ -756,14 +793,12 @@ fleetRoutes.post('/fleet/:id/mileage', async (c) => {
     return c.redirect(`/fleet?error=${encodeURIComponent('Enter a valid Sunday date (not in the future) and odometer reading.')}#van-${id}`);
   }
 
-  const [before, after] = await Promise.all([
-    c.env.DB.prepare('SELECT odometer FROM fleet_mileage WHERE van_id = ? AND day < ? ORDER BY day DESC LIMIT 1')
-      .bind(id, day)
-      .first<{ odometer: number }>(),
-    c.env.DB.prepare('SELECT odometer FROM fleet_mileage WHERE van_id = ? AND day > ? ORDER BY day ASC LIMIT 1')
-      .bind(id, day)
-      .first<{ odometer: number }>(),
+  const [beforeRes, afterRes] = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT odometer FROM fleet_mileage WHERE van_id = ? AND day < ? ORDER BY day DESC LIMIT 1').bind(id, day),
+    c.env.DB.prepare('SELECT odometer FROM fleet_mileage WHERE van_id = ? AND day > ? ORDER BY day ASC LIMIT 1').bind(id, day),
   ]);
+  const before = beforeRes.results[0] as { odometer: number } | undefined;
+  const after = afterRes.results[0] as { odometer: number } | undefined;
 
   if ((before && km < before.odometer) || (after && km > after.odometer)) {
     return c.redirect(`/fleet?error=${encodeURIComponent('Odometer readings must increase in chronological date order.')}#van-${id}`);
@@ -834,6 +869,7 @@ fleetRoutes.get('/fleet/:id/registration', async (c) => {
       'Content-Type': preview ? (van.registration_format === 'jpg' ? 'image/jpeg' : 'image/png') : 'application/octet-stream',
       'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="registration.${van.registration_format}"`,
       'Content-Length': String(bytes.byteLength),
+      ...(preview ? { 'Cache-Control': 'private, max-age=120' } : {}),
     },
   });
 });

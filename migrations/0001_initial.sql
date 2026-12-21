@@ -140,6 +140,7 @@ CREATE TABLE IF NOT EXISTS fleet (
   oil_change_km INTEGER,
   registration_format TEXT,
   registration_r2_key TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL
 );
 
@@ -216,6 +217,8 @@ CREATE TABLE IF NOT EXISTS route_events (
   recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_route_events_lookup ON route_events(day, station, route);
+CREATE INDEX IF NOT EXISTS idx_routes_day_driver ON routes(day, driver_id);
+CREATE INDEX IF NOT EXISTS idx_availability_day_driver ON availability(day, driver_id);
 
 CREATE TABLE IF NOT EXISTS dispatch_reviews (
   day TEXT NOT NULL,

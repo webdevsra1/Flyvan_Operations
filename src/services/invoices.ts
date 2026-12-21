@@ -156,3 +156,50 @@ export async function assignedVanDays(
     electric_days: days.Electric.size,
   };
 }
+
+export interface CrossStationVanDay {
+  day: string;
+  station: Station;
+  vehicle_type: 'Mini' | 'Cargo' | 'Electric';
+}
+
+export async function crossStationVanDays(
+  db: D1Database,
+  driverId: number,
+  homeStation: Station,
+  weekStartDay: string,
+): Promise<CrossStationVanDay[]> {
+  const end = offsetDay(weekStartDay, 6);
+  const [assignedRes, splitRes] = await db.batch([
+    db
+      .prepare(
+        `SELECT r.day, r.station, f.vehicle_type
+         FROM routes r
+         JOIN fleet f ON f.id = r.van_id
+         WHERE r.driver_id = ? AND r.station != ? AND r.day BETWEEN ? AND ? AND f.ownership IN ('Company', 'Rental')`,
+      )
+      .bind(driverId, homeStation, weekStartDay, end),
+    db
+      .prepare(
+        `SELECT e.day, e.station, f.vehicle_type
+         FROM route_events e
+         JOIN fleet f ON f.id = e.recipient_van_id
+         WHERE e.recipient_id = ? AND e.station != ? AND e.day BETWEEN ? AND ? AND e.kind = 'Split' AND f.ownership IN ('Company', 'Rental')`,
+      )
+      .bind(driverId, homeStation, weekStartDay, end),
+  ]);
+
+  const seen = new Set<string>();
+  const out: CrossStationVanDay[] = [];
+  for (const row of [
+    ...(assignedRes.results as CrossStationVanDay[]),
+    ...(splitRes.results as CrossStationVanDay[]),
+  ]) {
+    const key = `${row.day}|${row.station}|${row.vehicle_type}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(row);
+  }
+  out.sort((a, b) => a.day.localeCompare(b.day) || a.station.localeCompare(b.station));
+  return out;
+}

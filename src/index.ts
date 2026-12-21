@@ -92,31 +92,28 @@ app.use('*', async (c, next) => {
 
     if (user && !skipBadges) {
       const today = dayNow();
-      const [pendingRow, missingRes] = await Promise.all([
-        user.isAdmin
-          ? c.env.DB.prepare('SELECT COUNT(*) AS n FROM submissions').first<{ n: number }>()
-          : c.env.DB.prepare(
-              'SELECT COUNT(*) AS n FROM submissions s JOIN drivers d ON d.id = s.driver_id WHERE d.station = ?',
-            )
-              .bind(user.station)
-              .first<{ n: number }>(),
-        weekdayIndex(today) === 6
-          ? user.isAdmin
-            ? c.env.DB.prepare(
-                "SELECT name FROM fleet WHERE ownership = 'Company' AND id NOT IN (SELECT van_id FROM fleet_mileage WHERE day = ?) ORDER BY station, name",
-              )
-                .bind(today)
-                .all<{ name: string }>()
-            : c.env.DB.prepare(
-                "SELECT name FROM fleet WHERE ownership = 'Company' AND station = ? AND id NOT IN (SELECT van_id FROM fleet_mileage WHERE day = ?) ORDER BY name",
-              )
-                .bind(user.station, today)
-                .all<{ name: string }>()
-          : Promise.resolve({ results: [] as { name: string }[] }),
-      ]);
+      const pendingStmt = user.isAdmin
+        ? c.env.DB.prepare('SELECT COUNT(*) AS n FROM submissions')
+        : c.env.DB.prepare(
+            'SELECT COUNT(*) AS n FROM submissions s JOIN drivers d ON d.id = s.driver_id WHERE d.station = ?',
+          ).bind(user.station);
 
-      c.set('pendingCount', Number(pendingRow?.n ?? 0));
-      c.set('sundayMissingVans', missingRes.results.map((r) => r.name));
+      if (weekdayIndex(today) === 6) {
+        const missingStmt = user.isAdmin
+          ? c.env.DB.prepare(
+              "SELECT name FROM fleet WHERE ownership = 'Company' AND active = 1 AND id NOT IN (SELECT van_id FROM fleet_mileage WHERE day = ?) ORDER BY station, name",
+            ).bind(today)
+          : c.env.DB.prepare(
+              "SELECT name FROM fleet WHERE ownership = 'Company' AND active = 1 AND station = ? AND id NOT IN (SELECT van_id FROM fleet_mileage WHERE day = ?) ORDER BY name",
+            ).bind(user.station, today);
+        const [pendingRes, missingRes] = await c.env.DB.batch([pendingStmt, missingStmt]);
+        c.set('pendingCount', Number((pendingRes.results[0] as { n: number } | undefined)?.n ?? 0));
+        c.set('sundayMissingVans', (missingRes.results as { name: string }[]).map((r) => r.name));
+      } else {
+        const pendingRow = await pendingStmt.first<{ n: number }>();
+        c.set('pendingCount', Number(pendingRow?.n ?? 0));
+        c.set('sundayMissingVans', []);
+      }
     }
   }
 
@@ -165,4 +162,19 @@ app.onError((err, c) => {
   );
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(
+      (async () => {
+        await ensureSchema(env.DB);
+        const res = await env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?')
+          .bind(Date.now())
+          .run();
+        logJson('info', 'Scheduled expired-session cleanup complete', {
+          deleted: Number(res.meta.changes ?? 0),
+        });
+      })(),
+    );
+  },
+};
