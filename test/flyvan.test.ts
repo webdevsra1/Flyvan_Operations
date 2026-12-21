@@ -238,7 +238,12 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(genPdfRes.headers.get('content-security-policy') ?? '').not.toContain("default-src 'none'");
     expect(genPdfRes.headers.get('x-frame-options')).toBeNull();
     expect(genPdfRes.headers.get('cache-control')).toBe('private, must-revalidate');
-    const genPdfText = await extractFirstPageLayoutText(new Uint8Array(await genPdfRes.arrayBuffer()));
+    const genPdfBytesOut = new Uint8Array(await genPdfRes.arrayBuffer());
+    const genPdfRawStr = Buffer.from(genPdfBytesOut).toString('latin1');
+    expect(genPdfRawStr).not.toContain('/Type /ObjStm');
+    expect(genPdfRawStr).not.toContain('/Type /XRef');
+    expect(genPdfRawStr.endsWith('%%EOF\n')).toBe(true);
+    const genPdfText = await extractFirstPageLayoutText(genPdfBytesOut);
     expect(genPdfText).toContain('Alex Sample');
     expect(genPdfText).toContain('T1001');
     expect(genPdfText).toContain(todayText);
@@ -342,6 +347,17 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     const signedPdfRes = await admin.request('/drivers/1/contracts/1/pdf');
     expect(signedPdfRes.status).toBe(200);
     expect(signedPdfRes.headers.get('content-disposition')).toContain('Flyvan%20-%20Alex%20Sample%20-%20Signed%20Contract');
+
+    const signedPreviewRes = await admin.request('/drivers/1/contracts/1/pdf?preview=1');
+    expect(signedPreviewRes.status).toBe(200);
+    expect(signedPreviewRes.headers.get('content-disposition')).toContain('inline;');
+    expect(signedPreviewRes.headers.get('content-security-policy') ?? '').not.toContain("default-src 'none'");
+
+    const signedCompatRes = await admin.request('/drivers/1/contracts/1/pdf?compat=1');
+    expect(signedCompatRes.status).toBe(200);
+    const signedCompatStr = Buffer.from(await signedCompatRes.arrayBuffer()).toString('latin1');
+    expect(signedCompatStr).not.toContain('/Type /ObjStm');
+    expect(signedCompatStr.endsWith('%%EOF\n')).toBe(true);
 
     // Admin SIN reveal requires password & logs to audit_logs
     expect((await sup.request('/drivers/1/sin')).status).toBe(403);

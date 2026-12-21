@@ -145,6 +145,20 @@ export async function parseIntelcomInvoicePdf(bytes: Uint8Array): Promise<Parsed
   };
 }
 
+async function saveCompatPdf(pdfDoc: PDFDocument): Promise<Uint8Array> {
+  const bytes = await pdfDoc.save({ useObjectStreams: false });
+  if (bytes.length > 0 && bytes[bytes.length - 1] === 0x0a) return bytes;
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes, 0);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export async function rewritePdfClassicXref(bytes: Uint8Array): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  return saveCompatPdf(pdfDoc);
+}
+
 export async function personalizeContractPdf(
   sourceBytes: Uint8Array,
   name: string,
@@ -238,7 +252,7 @@ export async function personalizeContractPdf(
     });
   }
 
-  return pdfDoc.save();
+  return saveCompatPdf(pdfDoc);
 }
 
 export async function generateFlyvanInvoicePdf(row: InvoiceRow, billToAddress = ''): Promise<Uint8Array> {
@@ -346,5 +360,5 @@ export async function generateFlyvanInvoicePdf(row: InvoiceRow, billToAddress = 
   text(55, 117, 9, `Intelcom reference: ${row.source_reference || 'not recorded'}`);
   text(55, 82, 10, 'THANK YOU FOR YOUR BUSINESS!', true);
 
-  return pdfDoc.save();
+  return saveCompatPdf(pdfDoc);
 }

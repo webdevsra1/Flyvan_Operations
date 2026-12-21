@@ -26,7 +26,9 @@ app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
   const secure = isSecureOrigin(url);
 
-  const isInlinePdf = /^\/onboard\/[^/]+\/contracts\/\d+$/.test(url.pathname);
+  const isInlinePdf =
+    /^\/onboard\/[^/]+\/contracts\/\d+$/.test(url.pathname) ||
+    /^\/drivers\/\d+\/contracts\/\d+\/pdf$/.test(url.pathname);
 
   c.header('Cache-Control', isInlinePdf ? 'private, must-revalidate' : 'no-store');
   c.header('Referrer-Policy', 'strict-origin');

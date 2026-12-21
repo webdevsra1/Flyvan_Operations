@@ -10,15 +10,9 @@ import {
 } from '../lib/constants';
 import { randomToken, sha256Hex, unsealFromR2, unsealText } from '../lib/crypto';
 import { emailSchema } from '../lib/validation';
-import {
-  checkRateLimit,
-  getClientIp,
-  stationAllowed,
-  verifyUserPassword,
-  type AppVariables,
-  type AuthUser,
-} from '../services/auth';
+import { checkRateLimit, getClientIp, stationAllowed, verifyUserPassword, type AppVariables, type AuthUser } from '../services/auth';
 import { recordAudit } from '../services/audit';
+import { rewritePdfClassicXref } from '../services/pdf';
 import { Layout } from '../views/layout';
 import { Alert, Badge, Card, DataTable, Field, PrimaryButton, SecondaryButton } from '../views/ui';
 
@@ -1762,16 +1756,21 @@ driverRoutes.get('/drivers/:id/contracts/:sigId/pdf', async (c) => {
       .replace(/\s+/g, ' ')
       .slice(0, 80) || 'Driver';
 
-  const downloadName = `Flyvan - ${cleanSigner} - Signed Contract - ${s.id}.pdf`;
+  const isPreview = c.req.query('preview') === '1';
+  const isCompat = c.req.query('compat') === '1';
+  const outBytes = isCompat ? await rewritePdfClassicXref(bytes) : bytes;
+
+  const downloadName = `Flyvan - ${cleanSigner} - Signed Contract - ${s.id}${isCompat ? ' - Compat' : ''}.pdf`;
   const encoded = encodeURIComponent(downloadName).replace(/['()*]/g, (ch) =>
     `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
   );
 
-  return new Response(bytes, {
+  return new Response(outBytes, {
     headers: {
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="Flyvan-Signed-Contract-${s.id}.pdf"; filename*=UTF-8''${encoded}`,
-      'Content-Length': String(bytes.byteLength),
+      'Content-Disposition': `${isPreview ? 'inline' : 'attachment'}; filename="Flyvan-Signed-Contract-${s.id}.pdf"; filename*=UTF-8''${encoded}`,
+      'Content-Length': String(outBytes.byteLength),
+      ...(isPreview ? { 'Cache-Control': 'private, must-revalidate', 'Content-Security-Policy': "frame-ancestors 'none'" } : {}),
     },
   });
 });
@@ -1823,12 +1822,26 @@ driverRoutes.get('/drivers/:id/contracts/:sigId', async (c) => {
           </div>
         </dl>
 
-        <div class="mt-5 flex flex-wrap gap-3">
+        <div class="mt-5 flex flex-wrap items-center gap-3">
+          <a
+            href={`/drivers/${driverId}/contracts/${s.id}/pdf?preview=1`}
+            target="_blank"
+            rel="noopener"
+            class="inline-flex h-10 items-center rounded-lg bg-brand-600 px-4 text-sm font-semibold text-white hover:bg-brand-700"
+          >
+            Open PDF
+          </a>
           <a
             href={`/drivers/${driverId}/contracts/${s.id}/pdf`}
-            class="inline-flex items-center rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700"
+            class="inline-flex h-10 items-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
           >
             Download Signed Contract PDF
+          </a>
+          <a
+            href={`/drivers/${driverId}/contracts/${s.id}/pdf?compat=1`}
+            class="inline-flex h-10 items-center rounded-lg border border-brand-200 bg-brand-50 px-3.5 text-xs font-semibold text-brand-700 hover:bg-brand-100"
+          >
+            Download Acrobat-Compatible Copy
           </a>
           <SecondaryButton label="Back to Driver" href={`/drivers#driver-${driverId}`} />
         </div>
