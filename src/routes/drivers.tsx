@@ -301,12 +301,36 @@ function DriverExpandedPanel({
                 · Plate <span class="font-mono font-semibold">{bundle.approvedVehicle.plate}</span>
               </span>
               {bundle.approvedVehicle.r2_key && (
-                <a
-                  href={`${prefix}/registration/approved`}
-                  class="text-xs font-semibold text-brand-700 hover:underline"
-                >
-                  Download Registration Photo
-                </a>
+                <div class="mt-3 flex flex-wrap items-center gap-3">
+                  {bundle.approvedVehicle.format !== 'heic' ? (
+                    <img
+                      loading="lazy"
+                      alt={`${d.name} vehicle registration`}
+                      src={`${prefix}/registration/approved?preview=1`}
+                      class="max-h-56 w-auto rounded-lg border border-slate-200 bg-slate-100 object-contain"
+                    />
+                  ) : (
+                    <span class="text-xs text-slate-500">HEIC photo — use download to view.</span>
+                  )}
+                  <div class="flex flex-wrap gap-2">
+                    {bundle.approvedVehicle.format !== 'heic' && (
+                      <a
+                        href={`${prefix}/registration/approved?preview=1`}
+                        target="_blank"
+                        rel="noopener"
+                        class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Open Image
+                      </a>
+                    )}
+                    <a
+                      href={`${prefix}/registration/approved`}
+                      class="rounded-lg border border-brand-200 bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-700 hover:bg-brand-100"
+                    >
+                      Download Registration Photo
+                    </a>
+                  </div>
+                </div>
               )}
             </div>
           )}
@@ -386,12 +410,36 @@ function DriverExpandedPanel({
                     · Plate {bundle.pendingVehicle.plate}
                   </span>
                   {bundle.pendingVehicle.r2_key && (
-                    <a
-                      href={`${prefix}/registration/pending`}
-                      class="text-xs font-semibold text-brand-700 hover:underline"
-                    >
-                      Download Pending Registration
-                    </a>
+                    <div class="mt-3 flex flex-wrap items-center gap-3">
+                      {bundle.pendingVehicle.format !== 'heic' ? (
+                        <img
+                          loading="lazy"
+                          alt={`${d.name} pending vehicle registration`}
+                          src={`${prefix}/registration/pending?preview=1`}
+                          class="max-h-48 w-auto rounded-lg border border-amber-200 bg-slate-100 object-contain"
+                        />
+                      ) : (
+                        <span class="text-xs text-slate-500">HEIC photo — use download to view.</span>
+                      )}
+                      <div class="flex flex-wrap gap-2">
+                        {bundle.pendingVehicle.format !== 'heic' && (
+                          <a
+                            href={`${prefix}/registration/pending?preview=1`}
+                            target="_blank"
+                            rel="noopener"
+                            class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            Open Image
+                          </a>
+                        )}
+                        <a
+                          href={`${prefix}/registration/pending`}
+                          class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                        >
+                          Download Pending Registration
+                        </a>
+                      </div>
+                    </div>
                   )}
                 </div>
               )}
@@ -1559,10 +1607,11 @@ driverRoutes.get('/drivers/:id/registration/:stage', async (c) => {
   const bytes = await unsealFromR2(c.env.FILES, vehicle.r2_key, `${id}/registration`, c.env.DATA_KEY);
   if (!bytes) return c.text('Stored registration unavailable.', 404);
 
+  const preview = c.req.query('preview') === '1' && ['jpg', 'png'].includes(vehicle.format);
   return new Response(bytes, {
     headers: {
-      'Content-Type': 'application/octet-stream',
-      'Content-Disposition': `attachment; filename="vehicle-registration.${vehicle.format}"`,
+      'Content-Type': preview ? (vehicle.format === 'jpg' ? 'image/jpeg' : 'image/png') : 'application/octet-stream',
+      'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="vehicle-registration.${vehicle.format}"`,
       'Content-Length': String(bytes.byteLength),
     },
   });

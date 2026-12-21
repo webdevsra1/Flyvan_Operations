@@ -50,11 +50,16 @@ interface RepairRow {
 interface OwnedVanRow {
   driver_id: number;
   name: string;
+  driver_code: string;
+  phone: string;
+  email: string;
   station: Station;
   make: string | null;
   model: string | null;
   year: number | null;
   plate: string | null;
+  format: string | null;
+  r2_key: string | null;
 }
 
 fleetRoutes.get('/fleet', async (c) => {
@@ -72,14 +77,16 @@ fleetRoutes.get('/fleet', async (c) => {
           .all<FleetRow>(),
     user.isAdmin
       ? c.env.DB.prepare(
-          `SELECT d.id AS driver_id, d.name, d.station, dv.make, dv.model, dv.year, dv.plate
+          `SELECT d.id AS driver_id, d.name, d.driver_code, d.phone, d.email, d.station,
+                  dv.make, dv.model, dv.year, dv.plate, dv.format, dv.r2_key
            FROM driver_vehicles dv
            JOIN drivers d ON d.id = dv.driver_id
            WHERE dv.stage = 'approved' AND dv.choice = 'own'
            ORDER BY d.station, d.name`,
         ).all<OwnedVanRow>()
       : c.env.DB.prepare(
-          `SELECT d.id AS driver_id, d.name, d.station, dv.make, dv.model, dv.year, dv.plate
+          `SELECT d.id AS driver_id, d.name, d.driver_code, d.phone, d.email, d.station,
+                  dv.make, dv.model, dv.year, dv.plate, dv.format, dv.r2_key
            FROM driver_vehicles dv
            JOIN drivers d ON d.id = dv.driver_id
            WHERE dv.stage = 'approved' AND dv.choice = 'own' AND d.station = ?
@@ -282,14 +289,78 @@ fleetRoutes.get('/fleet', async (c) => {
                 </p>
               </div>
               {v.registration_r2_key && (
-                <a
-                  href={`/fleet/${v.id}/registration`}
-                  class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  Download Registration
-                </a>
+                <div class="flex flex-wrap gap-2">
+                  {v.registration_format !== 'heic' && (
+                    <a
+                      href={`/fleet/${v.id}/registration?preview=1`}
+                      target="_blank"
+                      rel="noopener"
+                      class="inline-flex h-9 items-center rounded-lg border border-brand-200 bg-brand-50 px-3 text-xs font-semibold text-brand-700 hover:bg-brand-100"
+                    >
+                      Open Image
+                    </a>
+                  )}
+                  <a
+                    href={`/fleet/${v.id}/registration`}
+                    class="inline-flex h-9 items-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Download Registration
+                  </a>
+                </div>
               )}
             </div>
+
+            {v.registration_r2_key && (
+              <details class="mt-3 rounded-lg border border-slate-200 bg-slate-50/50 p-3 text-sm">
+                <summary class="cursor-pointer font-semibold text-slate-900">View Registration Image &amp; Vehicle Summary</summary>
+                <div class="mt-3 flex flex-col gap-4 md:flex-row md:items-start">
+                  <div class="shrink-0">
+                    {v.registration_format !== 'heic' ? (
+                      <a href={`/fleet/${v.id}/registration?preview=1`} target="_blank" rel="noopener" class="block">
+                        <img
+                          loading="lazy"
+                          alt={`${v.name} registration`}
+                          src={`/fleet/${v.id}/registration?preview=1`}
+                          class="max-h-72 w-full max-w-md rounded-xl border border-slate-200 bg-slate-100 object-contain"
+                        />
+                      </a>
+                    ) : (
+                      <p class="rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-500">
+                        HEIC image cannot be previewed inline in most browsers. Use Download Registration to view.
+                      </p>
+                    )}
+                  </div>
+                  <dl class="grid flex-1 grid-cols-2 gap-3 text-xs sm:grid-cols-3">
+                    <div>
+                      <dt class="font-semibold uppercase tracking-wide text-slate-500">Vehicle</dt>
+                      <dd class="mt-0.5 text-sm font-semibold text-slate-900">{v.year} {v.make} {v.model}</dd>
+                    </div>
+                    <div>
+                      <dt class="font-semibold uppercase tracking-wide text-slate-500">Plate</dt>
+                      <dd class="mt-0.5 font-mono text-sm font-semibold text-slate-900">{v.plate}</dd>
+                    </div>
+                    <div>
+                      <dt class="font-semibold uppercase tracking-wide text-slate-500">Station</dt>
+                      <dd class="mt-0.5 text-sm font-semibold text-slate-900">{v.station}</dd>
+                    </div>
+                    <div>
+                      <dt class="font-semibold uppercase tracking-wide text-slate-500">Ownership</dt>
+                      <dd class="mt-0.5 text-sm text-slate-800">{v.ownership}</dd>
+                    </div>
+                    <div>
+                      <dt class="font-semibold uppercase tracking-wide text-slate-500">Type</dt>
+                      <dd class="mt-0.5 text-sm text-slate-800">{v.vehicle_type}</dd>
+                    </div>
+                    {v.oil_change_km !== null && (
+                      <div>
+                        <dt class="font-semibold uppercase tracking-wide text-slate-500">Oil Baseline</dt>
+                        <dd class="mt-0.5 text-sm text-slate-800">{v.oil_change_km.toLocaleString('en-CA')} km</dd>
+                      </div>
+                    )}
+                  </dl>
+                </div>
+              </details>
+            )}
 
             {v.ownership === 'Company' && (
               <div class="mt-3 flex flex-wrap items-center gap-3">
@@ -432,23 +503,125 @@ fleetRoutes.get('/fleet', async (c) => {
 
       <Card
         title={`Driver-Owned Vans (${ownedVans.length})`}
-        subtitle="Approved from driver onboarding records. Sunday mileage is only tracked for Company vans."
+        subtitle="Approved from driver onboarding records. Click any row to preview the registration photo and vehicle details."
       >
         {ownedVans.length === 0 ? (
           <p class="text-sm text-slate-500">No approved driver-owned vans yet.</p>
         ) : (
-          <DataTable
-            headers={['Driver', 'Station', 'Vehicle', 'Plate', 'Registration']}
-            rows={ownedVans.map((d) => [
-              d.name,
-              d.station,
-              [d.year, d.make, d.model].filter(Boolean).join(' '),
-              d.plate || '—',
-              <a href={`/drivers/${d.driver_id}/registration/approved`} class="text-xs font-semibold text-brand-700 hover:underline">
-                Download Photo
-              </a>,
-            ])}
-          />
+          <div class="overflow-hidden rounded-xl border border-slate-200">
+            <div class="hidden grid-cols-[minmax(140px,1.4fr)_minmax(90px,0.8fr)_minmax(150px,1.5fr)_minmax(100px,0.9fr)_minmax(130px,1fr)] gap-3 bg-slate-50 px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 md:grid">
+              <span>Driver</span>
+              <span>Station</span>
+              <span>Vehicle</span>
+              <span>Plate</span>
+              <span>Registration</span>
+            </div>
+            <div class="divide-y divide-slate-200 bg-white">
+              {ownedVans.map((d) => {
+                const vehicleLabel = [d.year, d.make, d.model].filter(Boolean).join(' ') || '—';
+                const canPreview = Boolean(d.r2_key && d.format && ['jpg', 'png'].includes(d.format));
+                return (
+                  <details class="group">
+                    <summary class="grid cursor-pointer grid-cols-1 gap-x-3 gap-y-1.5 px-4 py-3 text-sm transition hover:bg-slate-50/70 sm:grid-cols-2 md:grid-cols-[minmax(140px,1.4fr)_minmax(90px,0.8fr)_minmax(150px,1.5fr)_minmax(100px,0.9fr)_minmax(130px,1fr)] md:items-center">
+                      <span class="font-semibold text-slate-900 group-open:text-brand-700">{d.name}</span>
+                      <span class="text-slate-700">{d.station}</span>
+                      <span class="text-slate-800">{vehicleLabel}</span>
+                      <span class="font-mono font-semibold text-slate-800">{d.plate || '—'}</span>
+                      <span class="text-xs font-semibold text-brand-700">
+                        {d.r2_key ? (canPreview ? 'Click to view photo ▾' : 'Click for details ▾') : 'No photo on file'}
+                      </span>
+                    </summary>
+
+                    <div class="space-y-4 border-t border-slate-200 bg-slate-50/60 p-4">
+                      <div class="flex flex-col gap-5 md:flex-row md:items-start">
+                        <div class="shrink-0 md:w-80">
+                          {canPreview ? (
+                            <a
+                              href={`/drivers/${d.driver_id}/registration/approved?preview=1`}
+                              target="_blank"
+                              rel="noopener"
+                              class="block overflow-hidden rounded-xl border border-slate-200 bg-white"
+                            >
+                              <img
+                                loading="lazy"
+                                alt={`${d.name} vehicle registration`}
+                                src={`/drivers/${d.driver_id}/registration/approved?preview=1`}
+                                class="max-h-72 w-full object-contain bg-slate-100"
+                              />
+                            </a>
+                          ) : (
+                            <div class="rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-500">
+                              {d.r2_key
+                                ? 'HEIC photo — browsers cannot display this format inline. Use Download Photo below.'
+                                : 'No registration photo uploaded for this vehicle.'}
+                            </div>
+                          )}
+                        </div>
+
+                        <div class="min-w-0 flex-1 space-y-4">
+                          <dl class="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+                            <div>
+                              <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Driver</dt>
+                              <dd class="mt-0.5 font-semibold text-slate-900">
+                                {d.name} {d.driver_code ? <span class="font-mono text-xs text-brand-700">({d.driver_code})</span> : null}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Station</dt>
+                              <dd class="mt-0.5 text-slate-900">{d.station}</dd>
+                            </div>
+                            <div>
+                              <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Vehicle</dt>
+                              <dd class="mt-0.5 font-semibold text-slate-900">{vehicleLabel}</dd>
+                            </div>
+                            <div>
+                              <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Plate</dt>
+                              <dd class="mt-0.5 font-mono font-semibold text-slate-900">{d.plate || '—'}</dd>
+                            </div>
+                            <div>
+                              <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Phone</dt>
+                              <dd class="mt-0.5 text-slate-800">{d.phone || '—'}</dd>
+                            </div>
+                            <div>
+                              <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Email</dt>
+                              <dd class="mt-0.5 truncate text-slate-800">{d.email || '—'}</dd>
+                            </div>
+                          </dl>
+
+                          <div class="flex flex-wrap gap-2 pt-1">
+                            {canPreview && (
+                              <a
+                                href={`/drivers/${d.driver_id}/registration/approved?preview=1`}
+                                target="_blank"
+                                rel="noopener"
+                                class="inline-flex h-9 items-center rounded-lg bg-brand-600 px-3.5 text-xs font-semibold text-white hover:bg-brand-700"
+                              >
+                                Open Full Image
+                              </a>
+                            )}
+                            {d.r2_key && (
+                              <a
+                                href={`/drivers/${d.driver_id}/registration/approved`}
+                                class="inline-flex h-9 items-center rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                Download Photo
+                              </a>
+                            )}
+                            <a
+                              href={`/drivers#driver-${d.driver_id}`}
+                              class="inline-flex h-9 items-center rounded-lg border border-brand-200 bg-brand-50 px-3.5 text-xs font-semibold text-brand-700 hover:bg-brand-100"
+                            >
+                              Open Driver Profile
+                            </a>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </details>
+                );
+              })}
+            </div>
+          </div>
         )}
       </Card>
     </Layout>,
@@ -655,10 +828,11 @@ fleetRoutes.get('/fleet/:id/registration', async (c) => {
   const bytes = await unsealFromR2(c.env.FILES, van.registration_r2_key, `fleet/${id}/registration`, c.env.DATA_KEY);
   if (!bytes) return c.text('Stored registration unavailable.', 404);
 
+  const preview = c.req.query('preview') === '1' && ['jpg', 'png'].includes(van.registration_format);
   return new Response(bytes, {
     headers: {
-      'Content-Type': 'application/octet-stream',
-      'Content-Disposition': `attachment; filename="registration.${van.registration_format}"`,
+      'Content-Type': preview ? (van.registration_format === 'jpg' ? 'image/jpeg' : 'image/png') : 'application/octet-stream',
+      'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="registration.${van.registration_format}"`,
       'Content-Length': String(bytes.byteLength),
     },
   });

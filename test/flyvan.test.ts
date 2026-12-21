@@ -414,6 +414,20 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect((await admin.request('/fleet/1/mileage', { method: 'POST', form: { day: pastSunday, odometer: '16500' } })).status).toBe(302);
     const fleetHtml = await (await admin.request('/fleet')).text();
     expect(fleetHtml).toContain('Oil change due');
+    expect(fleetHtml).toContain('/fleet/1/registration?preview=1');
+    expect(fleetHtml).toContain('/drivers/2/registration/approved?preview=1');
+    expect(fleetHtml).toContain('Click to view photo');
+
+    // Inline registration image previews return image MIME + inline disposition
+    const fleetImgPreview = await admin.request('/fleet/1/registration?preview=1');
+    expect(fleetImgPreview.status).toBe(200);
+    expect(fleetImgPreview.headers.get('content-type')).toBe('image/png');
+    expect(fleetImgPreview.headers.get('content-disposition')).toContain('inline;');
+
+    const driverRegPreview = await admin.request('/drivers/2/registration/approved?preview=1');
+    expect(driverRegPreview.status).toBe(200);
+    expect(driverRegPreview.headers.get('content-type')).toBe('image/png');
+    expect(driverRegPreview.headers.get('content-disposition')).toContain('inline;');
 
     // 9. Dispatch gate + assignment + split + review invalidation
     await admin.request('/drivers', {
