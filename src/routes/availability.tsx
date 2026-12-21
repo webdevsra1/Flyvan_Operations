@@ -201,7 +201,7 @@ availabilityRoutes.get('/availability', async (c) => {
                             <strong class="text-sm text-slate-900">{drv.name}</strong>
                             {drv.station !== st && <Badge text={`from ${drv.station}`} tone="blue" />}
                           </div>
-                          <PrimaryButton label="Save Week" className="!px-3 !py-1.5 !text-xs" />
+                          <PrimaryButton label="Save Week" className="!h-8 !px-3 !text-xs" />
                         </div>
                         <div class="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
                           {days.map((d) => {
@@ -218,7 +218,7 @@ availabilityRoutes.get('/availability', async (c) => {
                             return (
                               <label class="block text-xs">
                                 <span class="mb-1 block font-semibold text-slate-600">{shortDayLabel(d)}</span>
-                                <select name={d} class="!py-1.5 !text-xs">
+                                <select name={d} class="control-sm">
                                   {AVAILABILITY_CHOICES.map(([val, text]) => (
                                     <option value={val} selected={current === val}>
                                       {text}
@@ -249,7 +249,7 @@ availabilityRoutes.get('/availability', async (c) => {
         title="Quick Single-Day Update"
         subtitle="Override a driver's schedule for one day — including pulling a driver from the other station. Marking a driver Available here automatically sets them Unavailable at the other station on that date."
       >
-        <form method="post" action="/availability" class="grid gap-3 sm:grid-cols-5">
+        <form method="post" action="/availability" class="grid items-end gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <Field label="Date" required>
             <select name="date">
               {days.map((d) => (
@@ -282,8 +282,8 @@ availabilityRoutes.get('/availability', async (c) => {
               ))}
             </select>
           </Field>
-          <div class="sm:col-span-5">
-            <PrimaryButton label="Save Day" />
+          <div class="flex justify-end sm:col-span-2 lg:col-span-5">
+            <PrimaryButton label="Save Day" className="w-full sm:w-auto" />
           </div>
         </form>
       </Card>

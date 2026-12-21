@@ -218,7 +218,7 @@ fleetRoutes.get('/fleet', async (c) => {
       {success && <Alert message={success} tone="success" />}
 
       <Card title="Add Company or Rental Van">
-        <form method="post" action="/fleet" enctype="multipart/form-data" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <form method="post" action="/fleet" enctype="multipart/form-data" class="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Van Name" required>
             <input name="name" type="text" required maxlength={120} placeholder="e.g. Ottawa Van 1" />
           </Field>
@@ -257,11 +257,11 @@ fleetRoutes.get('/fleet', async (c) => {
           <Field label="Last Oil Change (km)" hint="Company vans only">
             <input name="oil_change_km" type="number" min={0} max={9999999} />
           </Field>
-          <Field label="Registration Photo" required>
-            <input name="registration" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" required class="text-xs" />
+          <Field label="Registration Photo" required className="sm:col-span-2 lg:col-span-3">
+            <input name="registration" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" required />
           </Field>
-          <div class="lg:col-span-5">
-            <PrimaryButton label="Add Fleet Van" />
+          <div class="flex justify-end border-t border-slate-100 pt-3 sm:col-span-2 lg:col-span-4">
+            <PrimaryButton label="Add Fleet Van" className="w-full sm:w-auto" />
           </div>
         </form>
       </Card>
@@ -329,7 +329,7 @@ fleetRoutes.get('/fleet', async (c) => {
 
               <details class="rounded-lg border border-slate-200 p-3">
                 <summary class="cursor-pointer font-semibold text-slate-900">Log Repair or Service</summary>
-                <form method="post" action={`/fleet/${v.id}/repair`} class="mt-3 grid gap-3 sm:grid-cols-4">
+                <form method="post" action={`/fleet/${v.id}/repair`} class="mt-3 grid items-start gap-4 sm:grid-cols-3">
                   <Field label="Date" required>
                     <input name="day" type="date" required value={today} />
                   </Field>
@@ -343,10 +343,10 @@ fleetRoutes.get('/fleet', async (c) => {
                   <Field label="Odometer (km)" required>
                     <input name="odometer" type="number" min={0} max={9999999} required />
                   </Field>
-                  <Field label="Notes" className="sm:col-span-4">
+                  <Field label="Notes" className="sm:col-span-3">
                     <textarea name="notes" rows={2} maxlength={500} />
                   </Field>
-                  <div>
+                  <div class="sm:col-span-3">
                     <PrimaryButton label="Save Repair" />
                   </div>
                 </form>
@@ -354,7 +354,7 @@ fleetRoutes.get('/fleet', async (c) => {
 
               <details class="rounded-lg border border-slate-200 p-3">
                 <summary class="cursor-pointer font-semibold text-slate-900">Edit Vehicle Details</summary>
-                <form method="post" action={`/fleet/${v.id}`} enctype="multipart/form-data" class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                <form method="post" action={`/fleet/${v.id}`} enctype="multipart/form-data" class="mt-3 grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
                   <Field label="Van Name" required>
                     <input name="name" type="text" required maxlength={120} value={v.name} />
                   </Field>
@@ -393,11 +393,11 @@ fleetRoutes.get('/fleet', async (c) => {
                   <Field label="Last Oil Change (km)">
                     <input name="oil_change_km" type="number" min={0} max={9999999} value={v.oil_change_km !== null ? String(v.oil_change_km) : ''} />
                   </Field>
-                  <Field label="Replace Registration Photo">
-                    <input name="registration" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" class="text-xs" />
+                  <Field label="Replace Registration Photo" className="sm:col-span-2 lg:col-span-3">
+                    <input name="registration" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" />
                   </Field>
-                  <div class="lg:col-span-5">
-                    <PrimaryButton label="Save Changes" />
+                  <div class="flex justify-end border-t border-slate-100 pt-3 sm:col-span-2 lg:col-span-4">
+                    <PrimaryButton label="Save Changes" className="w-full sm:w-auto" />
                   </div>
                 </form>
               </details>

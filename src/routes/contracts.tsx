@@ -49,7 +49,7 @@ contractRoutes.get('/contracts', async (c) => {
         title="Upload Approved PDF Contract"
         subtitle="Driver contracts can be selected per invite. The active Vehicle Rental Agreement is attached automatically and shown only when a driver chooses a Flyvan van. Uploading a new rental version archives the previous active rental version for new links."
       >
-        <form method="post" action="/contracts" enctype="multipart/form-data" class="grid gap-4 sm:grid-cols-3">
+        <form method="post" action="/contracts" enctype="multipart/form-data" class="grid items-start gap-4 md:grid-cols-2 lg:grid-cols-3">
           <Field label="Contract Title" required>
             <input name="title" type="text" required maxlength={120} placeholder="e.g. Flyvan Driver Services Agreement 2027" />
           </Field>
@@ -59,11 +59,11 @@ contractRoutes.get('/contracts', async (c) => {
               <option value="rental">Vehicle rental agreement</option>
             </select>
           </Field>
-          <Field label="Approved PDF (max 5 MB)" required>
-            <input name="document" type="file" accept="application/pdf,.pdf" required class="text-sm" />
+          <Field label="Approved PDF (max 5 MB)" required className="md:col-span-2 lg:col-span-1">
+            <input name="document" type="file" accept="application/pdf,.pdf" required />
           </Field>
-          <div class="sm:col-span-3">
-            <PrimaryButton label="Upload Contract PDF" />
+          <div class="flex justify-end md:col-span-2 lg:col-span-3">
+            <PrimaryButton label="Upload Contract PDF" className="w-full sm:w-auto" />
           </div>
         </form>
       </Card>

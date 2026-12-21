@@ -73,7 +73,7 @@ export function Badge({
   };
 
   return (
-    <span class={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${styles[tone]}`}>
+    <span class={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold leading-4 ring-1 ring-inset ${styles[tone]}`}>
       {text}
     </span>
   );
@@ -117,13 +117,13 @@ export function Field({
   className?: string;
 }>) {
   return (
-    <label class={`block space-y-1.5 ${className}`}>
-      <span class="block text-xs font-semibold uppercase tracking-wide text-slate-700">
+    <label class={`flex min-w-0 flex-col gap-1.5 ${className}`}>
+      <span class="block text-xs font-semibold uppercase tracking-wide leading-4 text-slate-700">
         {label}
         {required && <span class="ml-0.5 text-rose-600">*</span>}
       </span>
       {children}
-      {hint && <span class="block text-xs text-slate-500">{hint}</span>}
+      {hint && <span class="block text-xs leading-snug text-slate-500">{hint}</span>}
     </label>
   );
 }
@@ -140,7 +140,7 @@ export function PrimaryButton({
   return (
     <button
       type={type}
-      class={`inline-flex items-center justify-center rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-brand-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-500 disabled:opacity-60 cursor-pointer ${className}`}
+      class={`inline-flex h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-brand-600 px-4 text-sm font-semibold text-white shadow-xs transition hover:bg-brand-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-500 disabled:opacity-60 cursor-pointer ${className}`}
     >
       {label}
     </button>
@@ -162,7 +162,7 @@ export function SecondaryButton({
   dataCopy?: string;
   dataPrint?: boolean;
 }) {
-  const cls = `inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 cursor-pointer ${className}`;
+  const cls = `inline-flex h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 cursor-pointer ${className}`;
   if (href) {
     return (
       <a href={href} class={cls}>

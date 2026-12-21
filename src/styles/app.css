@@ -42,7 +42,29 @@
   input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
   select,
   textarea {
-    @apply w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs transition focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20;
+    @apply w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 shadow-xs transition focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  select {
+    height: 2.5rem;
+    line-height: 1.25rem;
+  }
+
+  select {
+    appearance: none;
+    -webkit-appearance: none;
+    padding-right: 2.25rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23475569' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 8 4 4 4-4'/%3E%3C/svg%3E");
+    background-position: right 0.625rem center;
+    background-repeat: no-repeat;
+    background-size: 1rem 1rem;
+    cursor: pointer;
+  }
+
+  textarea {
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
   }
 
   input[type="checkbox"],
@@ -51,15 +73,20 @@
   }
 
   input[type="file"] {
-    display: block;
+    display: flex;
+    align-items: center;
     width: 100%;
+    height: 2.5rem;
+    overflow: hidden;
     border-radius: 0.5rem;
     border: 1px solid #cbd5e1;
     background-color: #ffffff;
-    padding: 0.375rem;
+    padding: 0.25rem;
     font-size: 0.875rem;
     line-height: 1.25rem;
     color: #475569;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     cursor: pointer;
     -webkit-appearance: none;
     appearance: none;
@@ -76,17 +103,20 @@
   input[type="file"]::-webkit-file-upload-button {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     -webkit-appearance: none;
     appearance: none;
-    margin-right: 0.75rem;
+    height: 100%;
+    margin-right: 0.625rem;
     border: 0;
-    border-radius: 0.5rem;
+    border-radius: 0.375rem;
     background-color: #510bb8;
-    padding: 0.5rem 0.875rem;
-    font-size: 0.8125rem;
+    padding: 0 0.875rem;
+    font-size: 0.75rem;
     font-weight: 600;
-    line-height: 1.25rem;
+    line-height: 1;
     color: #ffffff;
+    white-space: nowrap;
     cursor: pointer;
     transition: background-color 150ms ease;
   }
@@ -95,6 +125,21 @@
   input[type="file"]::-webkit-file-upload-button:hover {
     background-color: #3d078f;
   }
+
+  .control-sm {
+    height: 2rem !important;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+    padding-left: 0.625rem !important;
+    font-size: 0.75rem !important;
+    line-height: 1rem !important;
+  }
+
+  select.control-sm {
+    padding-right: 1.875rem !important;
+    background-position: right 0.45rem center;
+    background-size: 0.875rem 0.875rem;
+  }
 }
 
 @media (max-width: 639px) {
@@ -102,6 +147,12 @@
   select,
   textarea {
     font-size: 16px;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  select,
+  input[type="file"] {
+    height: 2.75rem;
   }
 }
 
@@ -147,6 +198,10 @@
     background-color: #120e1e;
     border-color: #433769;
     color: #f4f1fb;
+  }
+
+  html.dark select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23c4b5fd' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 8 4 4 4-4'/%3E%3C/svg%3E");
   }
 
   html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"])::placeholder,

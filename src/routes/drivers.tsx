@@ -704,7 +704,7 @@ driverRoutes.get('/drivers', async (c) => {
             />
           </Field>
           {user.isAdmin && (
-            <Field label="Station" className="w-36">
+            <Field label="Station" className="w-full sm:w-36">
               <select name="station">
                 <option value="All" selected={stationFilter === 'All'}>All</option>
                 {STATIONS.map((s) => (
@@ -713,7 +713,7 @@ driverRoutes.get('/drivers', async (c) => {
               </select>
             </Field>
           )}
-          <Field label="Status" className="w-36">
+          <Field label="Status" className="w-full sm:w-36">
             <select name="status">
               <option value="All" selected={statusFilter === 'All'}>All</option>
               {DRIVER_STATUSES.map((s) => (
@@ -752,14 +752,14 @@ driverRoutes.get('/drivers', async (c) => {
       </Card>
 
       <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
-        <div class="hidden grid-cols-12 gap-3 bg-brand-600 px-4 py-3 text-xs font-bold uppercase tracking-wider text-white md:grid">
-          <span class="col-span-1">ID</span>
-          <span class="col-span-2">Name</span>
-          <span class="col-span-3">Address</span>
-          <span class="col-span-2">Email</span>
-          <span class="col-span-2">Phone</span>
-          <span class="col-span-1">Contract</span>
-          <span class="col-span-1">Insurance</span>
+        <div class="hidden gap-3 bg-brand-600 px-4 py-3 text-xs font-bold uppercase tracking-wider text-white xl:grid xl:grid-cols-[minmax(68px,0.7fr)_minmax(120px,1.2fr)_minmax(140px,1.55fr)_minmax(135px,1.35fr)_minmax(105px,1fr)_minmax(116px,0.9fr)_minmax(88px,0.75fr)] xl:items-center">
+          <span>ID</span>
+          <span>Name</span>
+          <span>Address</span>
+          <span>Email</span>
+          <span>Phone</span>
+          <span>Contract</span>
+          <span>Insurance</span>
         </div>
 
         {filtered.length === 0 ? (
@@ -794,26 +794,33 @@ driverRoutes.get('/drivers', async (c) => {
                 class={`border-b border-slate-200 last:border-b-0 ${borderTone}`}
               >
                 <details id={`driver-${d.id}`} class="group">
-                  <summary class="grid cursor-pointer grid-cols-1 gap-2 px-4 py-3 text-sm hover:bg-brand-50/50 md:grid-cols-12 md:items-center md:gap-3">
-                    <span class="font-mono font-bold text-brand-700 md:col-span-1">
+                  <summary class="grid cursor-pointer grid-cols-1 gap-x-3 gap-y-2 px-4 py-3.5 text-sm hover:bg-brand-50/50 sm:grid-cols-2 xl:grid-cols-[minmax(68px,0.7fr)_minmax(120px,1.2fr)_minmax(140px,1.55fr)_minmax(135px,1.35fr)_minmax(105px,1fr)_minmax(116px,0.9fr)_minmax(88px,0.75fr)] xl:items-center">
+                    <span class="font-mono font-bold text-brand-700 xl:truncate">
+                      <span class="mr-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500 xl:hidden">ID</span>
                       {d.driver_code || '—'}
                     </span>
-                    <span class="font-bold text-slate-900 md:col-span-2">{d.name}</span>
-                    <span class="text-xs text-slate-600 md:col-span-3">{d.address || 'Address missing'}</span>
-                    <span class="truncate text-xs text-slate-600 md:col-span-2">{d.email || 'Email missing'}</span>
-                    <span class="text-xs text-slate-600 md:col-span-2">{d.phone || 'Phone missing'}</span>
-                    <span class="md:col-span-1">
+                    <span class="font-bold text-slate-900">{d.name}</span>
+                    <span class="text-xs text-slate-600">{d.address || 'Address missing'}</span>
+                    <span class="truncate text-xs text-slate-600">{d.email || 'Email missing'}</span>
+                    <span class="text-xs text-slate-600 whitespace-nowrap">{d.phone || 'Phone missing'}</span>
+                    <div class="flex flex-wrap items-center gap-2 sm:col-span-2 xl:col-span-1">
                       <Badge
                         text={`Contract ${d.contract}`}
                         tone={d.contract === 'Yes' ? 'green' : d.contract === 'No' ? 'red' : 'slate'}
                       />
-                    </span>
-                    <span class="md:col-span-1">
+                      <span class="xl:hidden">
+                        <Badge
+                          text={d.insurance}
+                          tone={d.insurance === 'Added' ? 'green' : 'red'}
+                        />
+                      </span>
+                    </div>
+                    <div class="hidden xl:flex xl:items-center">
                       <Badge
                         text={d.insurance}
                         tone={d.insurance === 'Added' ? 'green' : 'red'}
                       />
-                    </span>
+                    </div>
                   </summary>
 
                   <DriverExpandedPanel
@@ -825,24 +832,24 @@ driverRoutes.get('/drivers', async (c) => {
                   />
                 </details>
 
-                <div class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-white/70 px-4 py-2 text-xs">
+                <div class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-white/70 px-4 py-2.5 text-xs">
                   <span class={hasPending ? 'font-semibold text-amber-800' : missing.length ? 'text-rose-700' : 'text-emerald-700 font-medium'}>
                     {statusNote}
                   </span>
                   <form method="post" action={`/drivers/${d.id}/quick`} class="flex flex-wrap items-center gap-2">
-                    <select name="status" class="!w-auto !py-1 !text-xs">
+                    <select name="status" class="control-sm !w-auto min-w-[112px]">
                       {DRIVER_STATUSES.map((s) => (
                         <option value={s} selected={d.status === s}>{s}</option>
                       ))}
                     </select>
-                    <select name="insurance" class="!w-auto !py-1 !text-xs">
+                    <select name="insurance" class="control-sm !w-auto min-w-[104px]">
                       {INSURANCE_CHOICES.map((ins) => (
                         <option value={ins} selected={d.insurance === ins}>{ins}</option>
                       ))}
                     </select>
                     <button
                       type="submit"
-                      class="rounded-md bg-slate-800 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-900 cursor-pointer"
+                      class="inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-slate-800 px-3 text-xs font-semibold text-white transition hover:bg-slate-900 cursor-pointer"
                     >
                       Quick Save
                     </button>
@@ -920,7 +927,7 @@ driverRoutes.get('/onboarding', async (c) => {
           title="Add New Driver"
           actions={<SecondaryButton label="Open Driver Directory" href="/drivers" />}
         >
-          <form method="post" action="/drivers" class="grid gap-3 sm:grid-cols-4">
+          <form method="post" action="/drivers" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 items-end">
             <Field label="Driver Full Name" required className="sm:col-span-2">
               <input name="name" type="text" required maxlength={120} placeholder="e.g. Jordan Taylor" />
             </Field>
@@ -942,8 +949,8 @@ driverRoutes.get('/onboarding', async (c) => {
                 ))}
               </select>
             </Field>
-            <div class="flex items-end sm:col-span-3">
-              <PrimaryButton label="Create Driver Profile" />
+            <div class="flex items-end sm:col-span-1 lg:col-span-3 lg:justify-end">
+              <PrimaryButton label="Create Driver Profile" className="w-full sm:w-auto" />
             </div>
           </form>
         </Card>
