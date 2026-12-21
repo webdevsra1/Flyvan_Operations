@@ -1757,10 +1757,14 @@ driverRoutes.get('/drivers/:id/contracts/:sigId/pdf', async (c) => {
       .slice(0, 80) || 'Driver';
 
   const isPreview = c.req.query('preview') === '1';
-  const isCompat = c.req.query('compat') === '1';
-  const outBytes = isCompat ? await rewritePdfClassicXref(bytes) : bytes;
+  const rawStr = Buffer.from(bytes).toString('latin1');
+  const needsCompat =
+    rawStr.includes('/Type /ObjStm') ||
+    rawStr.includes('/Type /XRef') ||
+    !rawStr.endsWith('%%EOF\n');
+  const outBytes = needsCompat ? await rewritePdfClassicXref(bytes) : bytes;
 
-  const downloadName = `Flyvan - ${cleanSigner} - Signed Contract - ${s.id}${isCompat ? ' - Compat' : ''}.pdf`;
+  const downloadName = `Flyvan - ${cleanSigner} - Signed Contract - ${s.id}.pdf`;
   const encoded = encodeURIComponent(downloadName).replace(/['()*]/g, (ch) =>
     `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
   );
@@ -1836,12 +1840,6 @@ driverRoutes.get('/drivers/:id/contracts/:sigId', async (c) => {
             class="inline-flex h-10 items-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
           >
             Download Signed Contract PDF
-          </a>
-          <a
-            href={`/drivers/${driverId}/contracts/${s.id}/pdf?compat=1`}
-            class="inline-flex h-10 items-center rounded-lg border border-brand-200 bg-brand-50 px-3.5 text-xs font-semibold text-brand-700 hover:bg-brand-100"
-          >
-            Download Acrobat-Compatible Copy
           </a>
           <SecondaryButton label="Back to Driver" href={`/drivers#driver-${driverId}`} />
         </div>

@@ -343,21 +343,22 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(driversHtmlAfter).toContain('SIN: <strong>received and encrypted</strong>');
     expect(driversHtmlAfter).not.toContain('123456789');
 
-    // Signed PDF download includes signer name in Content-Disposition & passes integrity check
+    // Signed PDF download includes signer name, classic xref format & passes integrity check
     const signedPdfRes = await admin.request('/drivers/1/contracts/1/pdf');
     expect(signedPdfRes.status).toBe(200);
     expect(signedPdfRes.headers.get('content-disposition')).toContain('Flyvan%20-%20Alex%20Sample%20-%20Signed%20Contract');
+    const signedPdfStr = Buffer.from(await signedPdfRes.arrayBuffer()).toString('latin1');
+    expect(signedPdfStr).not.toContain('/Type /ObjStm');
+    expect(signedPdfStr.endsWith('%%EOF\n')).toBe(true);
 
     const signedPreviewRes = await admin.request('/drivers/1/contracts/1/pdf?preview=1');
     expect(signedPreviewRes.status).toBe(200);
     expect(signedPreviewRes.headers.get('content-disposition')).toContain('inline;');
     expect(signedPreviewRes.headers.get('content-security-policy') ?? '').not.toContain("default-src 'none'");
 
-    const signedCompatRes = await admin.request('/drivers/1/contracts/1/pdf?compat=1');
-    expect(signedCompatRes.status).toBe(200);
-    const signedCompatStr = Buffer.from(await signedCompatRes.arrayBuffer()).toString('latin1');
-    expect(signedCompatStr).not.toContain('/Type /ObjStm');
-    expect(signedCompatStr.endsWith('%%EOF\n')).toBe(true);
+    // Signing record shows a single download button (no duplicate Acrobat-compatible button)
+    const signingRecordHtml = await (await admin.request('/drivers/1/contracts/1')).text();
+    expect(signingRecordHtml).not.toContain('Download Acrobat-Compatible Copy');
 
     // Admin SIN reveal requires password & logs to audit_logs
     expect((await sup.request('/drivers/1/sin')).status).toBe(403);
