@@ -13,7 +13,7 @@ import { emailSchema } from '../lib/validation';
 import { checkRateLimit, getClientIp, stationAllowed, verifyUserPassword, type AppVariables, type AuthUser } from '../services/auth';
 import { recordAudit } from '../services/audit';
 import { sendOnboardingInviteEmail, sendSignedContractsEmail } from '../services/email';
-import { extractAllPagesLayoutText, rewritePdfClassicXref } from '../services/pdf';
+import { extractAllPagesLayoutText, needsPdfCompatRewrite, rewritePdfClassicXref } from '../services/pdf';
 import { Layout } from '../views/layout';
 import { Alert, Badge, Card, DataTable, Field, PrimaryButton, SecondaryButton } from '../views/ui';
 
@@ -1650,11 +1650,7 @@ async function deliverSignedContractsEmail(params: {
     );
     if (!bytes) continue;
     if ((await sha256Hex(bytes)) !== s.document_sha256) continue;
-    const rawStr = Buffer.from(bytes).toString('latin1');
-    const compatBytes =
-      rawStr.includes('/Type /ObjStm') || rawStr.includes('/Type /XRef') || !rawStr.endsWith('%%EOF\n')
-        ? await rewritePdfClassicXref(bytes)
-        : bytes;
+    const compatBytes = needsPdfCompatRewrite(bytes) ? await rewritePdfClassicXref(bytes) : bytes;
     const cleanTitle = s.title.replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || `Contract-${s.id}`;
     attachments.push({ filename: `Flyvan-${cleanTitle}.pdf`, bytes: compatBytes });
   }
@@ -2130,12 +2126,7 @@ driverRoutes.get('/drivers/:id/contracts/:sigId/pdf', async (c) => {
       .slice(0, 80) || 'Driver';
 
   const isPreview = c.req.query('preview') === '1';
-  const rawStr = Buffer.from(bytes).toString('latin1');
-  const needsCompat =
-    rawStr.includes('/Type /ObjStm') ||
-    rawStr.includes('/Type /XRef') ||
-    !rawStr.endsWith('%%EOF\n');
-  const outBytes = needsCompat ? await rewritePdfClassicXref(bytes) : bytes;
+  const outBytes = needsPdfCompatRewrite(bytes) ? await rewritePdfClassicXref(bytes) : bytes;
   if (!outBytes || outBytes.byteLength === 0) {
     return c.text('Signed PDF data is empty.', 500);
   }
@@ -2211,7 +2202,7 @@ driverRoutes.get('/drivers/:id/contracts/:sigId', async (c) => {
       const digest = await sha256Hex(bytes);
       const rawStr = Buffer.from(bytes).toString('latin1');
       const header = rawStr.slice(0, 8).replace(/[^\x20-\x7e]/g, '');
-      const hasObjStm = rawStr.includes('/Type /ObjStm') || rawStr.includes('/Type /XRef');
+      const hasObjStm = needsPdfCompatRewrite(bytes);
       const hasEofNewline = rawStr.endsWith('%%EOF\n');
       let pages: string[] = [];
       let parseErr: string | undefined;
@@ -2262,7 +2253,7 @@ driverRoutes.get('/drivers/:id/contracts/:sigId', async (c) => {
               {pdfStatus.sizeKb}
               {pdfStatus.pageCount !== null ? ` · ${pdfStatus.pageCount} page${pdfStatus.pageCount === 1 ? '' : 's'}` : ''}
               {` · ${pdfStatus.header}`}
-              {pdfStatus.hasObjStm ? ' · object streams (auto-rewritten on serve)' : ''}
+              {pdfStatus.hasObjStm ? ' · xref/compat (auto-repaired on serve)' : ''}
               {!pdfStatus.hasEofNewline && pdfStatus.ok ? ' · EOF newline added on serve' : ''}
             </dd>
           </div>

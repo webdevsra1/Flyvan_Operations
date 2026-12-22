@@ -19,6 +19,7 @@ import { getClientIp, type AppVariables } from '../services/auth';
 import { hashIp, recordAudit } from '../services/audit';
 import {
   extractAllPagesLayoutText,
+  needsPdfCompatRewrite,
   personalizeContractPdf,
   rewritePdfClassicXref,
   stampSignatureOnContractPdf,
@@ -127,12 +128,7 @@ onboardingRoutes.get('/onboard/:token/contracts/:docId', async (c) => {
   if (!bytes) return c.text('Contract file unavailable.', 404);
 
   const isDownload = c.req.query('download') === '1';
-  const rawStr = Buffer.from(bytes).toString('latin1');
-  const needsCompat =
-    rawStr.includes('/Type /ObjStm') ||
-    rawStr.includes('/Type /XRef') ||
-    !rawStr.endsWith('%%EOF\n');
-  const outBytes = needsCompat ? await rewritePdfClassicXref(bytes) : bytes;
+  const outBytes = needsPdfCompatRewrite(bytes) ? await rewritePdfClassicXref(bytes) : bytes;
 
   return new Response(new Uint8Array(outBytes), {
     headers: {

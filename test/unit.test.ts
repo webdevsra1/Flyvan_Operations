@@ -1,3 +1,4 @@
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import {
   formatMoney,
@@ -13,6 +14,7 @@ import {
 import { sealBytes, sealText, unsealBytes, unsealText } from '../src/lib/crypto';
 import { invoiceMath } from '../src/services/invoices';
 import { extractRoutesWithVisionAI } from '../src/services/ocr';
+import { needsPdfCompatRewrite, rewritePdfClassicXref } from '../src/services/pdf';
 
 const KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -124,5 +126,52 @@ describe('Core helpers, crypto, invoice math & Vision OCR parser', () => {
         pickups: '4',
       },
     ]);
+  });
+
+  it('repairs PDFs with multi-generation incremental updates (/Root gen > 0) and sparse object gaps', async () => {
+    // Create a base PDF with classic xref, then append an incremental update bumping /Root to generation 1
+    // (mirrors Adobe/C2PA "Content Credentials" PDFs that trigger pdf-lib's shifted-xref bug).
+    const base = await PDFDocument.create();
+    const page = base.addPage([612, 792]);
+    const font = await base.embedFont(StandardFonts.Helvetica);
+    page.drawText('Incremental Update Test', { x: 72, y: 720, size: 12, font });
+    const baseBytes = await base.save({ useObjectStreams: false });
+    const baseStr = Buffer.from(baseBytes).toString('latin1');
+    const rootMatch = baseStr.match(/\/Root\s+(\d+)\s+0\s+R/);
+    expect(rootMatch).toBeTruthy();
+    const rootNum = Number(rootMatch![1]);
+    const prevXref = Number(baseStr.match(/startxref\s+(\d+)/)![1]);
+    const sizeMatch = baseStr.match(/\/Size\s+(\d+)/);
+    const baseSize = Number(sizeMatch![1]);
+    const catalogMatch = baseStr.match(new RegExp(`${rootNum} 0 obj\\s*([\\s\\S]*?)endobj`));
+    expect(catalogMatch).toBeTruthy();
+
+    // Append generation 1 of /Root + a sparse high object (gap of 5 unused object numbers)
+    const sparseNum = baseSize + 5;
+    let inc = `\n`;
+    const newRootOff = baseStr.length + inc.length;
+    inc += `${rootNum} 1 obj\n${catalogMatch![1].trim()}\nendobj\n`;
+    const sparseOff = baseStr.length + inc.length;
+    inc += `${sparseNum} 0 obj\n<< /Dummy true >>\nendobj\n`;
+    const incXrefOff = baseStr.length + inc.length;
+    inc +=
+      `xref\n` +
+      `${rootNum} 1\n${String(newRootOff).padStart(10, '0')} 00001 n \n` +
+      `${sparseNum} 1\n${String(sparseOff).padStart(10, '0')} 00000 n \n` +
+      `trailer\n<< /Size ${sparseNum + 1} /Root ${rootNum} 1 R /Prev ${prevXref} >>\n` +
+      `startxref\n${incXrefOff}\n%%EOF\n`;
+
+    const multiGenPdf = new Uint8Array(Buffer.from(baseStr + inc, 'latin1'));
+    const repaired = await rewritePdfClassicXref(multiGenPdf);
+    expect(needsPdfCompatRewrite(repaired)).toBe(false);
+
+    const repairedStr = Buffer.from(repaired).toString('latin1');
+    expect(repairedStr).not.toContain('/Type /ObjStm');
+    expect(repairedStr).not.toContain('/Type /XRef');
+    expect(repairedStr.endsWith('%%EOF\n')).toBe(true);
+    expect(repairedStr).toContain(`/Root ${rootNum} 1 R`);
+    expect(repairedStr).not.toContain('/Prev ');
+    const reloaded = await PDFDocument.load(repaired);
+    expect(reloaded.getPageCount()).toBe(1);
   });
 });

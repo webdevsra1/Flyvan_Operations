@@ -164,12 +164,167 @@ export async function parseIntelcomInvoicePdf(bytes: Uint8Array): Promise<Parsed
   };
 }
 
+function dedupeIndirectObjectGenerations(pdfDoc: PDFDocument): void {
+  const byNum = new Map<number, Array<{ objectNumber: number; generationNumber: number }>>();
+  for (const [ref] of pdfDoc.context.enumerateIndirectObjects()) {
+    const list = byNum.get(ref.objectNumber) ?? [];
+    list.push(ref);
+    byNum.set(ref.objectNumber, list);
+  }
+  for (const [, refs] of byNum) {
+    if (refs.length <= 1) continue;
+    refs.sort((a, b) => b.generationNumber - a.generationNumber);
+    for (let i = 1; i < refs.length; i++) {
+      pdfDoc.context.delete(refs[i] as Parameters<typeof pdfDoc.context.delete>[0]);
+    }
+  }
+}
+
+/**
+ * Rebuild a strict ISO 32000-1 classic xref table from actual top-level `objNum genNum obj`
+ * byte offsets. Works around pdf-lib bugs where:
+ *  - incremental updates with multiple generations (e.g. Adobe/C2PA `48 0 obj` + `48 1 obj`)
+ *    emit duplicate entries in a flat xref table and shift every subsequent object index by +1
+ *  - sparse object numbers (e.g. deleted objects 66..75) shift xref indices without free entries
+ *  - trailer `/Size` disagrees with the xref entry count
+ */
+function rebuildClassicXref(bytes: Uint8Array): Uint8Array {
+  const latin = Buffer.from(bytes).toString('latin1');
+  const startxrefMatch = latin.match(/startxref\s+(\d+)/g);
+  if (!startxrefMatch) return bytes;
+  const lastStartXref = Number(startxrefMatch[startxrefMatch.length - 1].match(/(\d+)/)?.[1]);
+  if (!Number.isFinite(lastStartXref) || lastStartXref <= 0 || lastStartXref >= latin.length) {
+    return bytes;
+  }
+
+  const tail = latin.slice(lastStartXref);
+  const trailerIdx = tail.indexOf('trailer');
+  if (trailerIdx === -1) return bytes;
+  const trailerSection = tail.slice(trailerIdx);
+  const dictStart = trailerSection.indexOf('<<');
+  const dictEnd = trailerSection.lastIndexOf('>>');
+  if (dictStart === -1 || dictEnd <= dictStart) return bytes;
+
+  const body = latin.slice(0, lastStartXref);
+  // Scan top-level objects while skipping binary stream bodies so bytes inside streams cannot match.
+  const entries = new Map<number, { offset: number; gen: number }>();
+  let pos = 0;
+  while (pos < body.length) {
+    const objRe = /(?:^|[\r\n])(\d+)\s+(\d+)\s+obj\b/g;
+    objRe.lastIndex = pos;
+    const m = objRe.exec(body);
+    if (!m) break;
+    const leadLen = m[0].length - m[0].trimStart().length;
+    const objOffset = m.index + leadLen;
+    const objNum = Number(m[1]);
+    const genNum = Number(m[2]);
+
+    const prev = entries.get(objNum);
+    if (!prev || genNum >= prev.gen) {
+      entries.set(objNum, { offset: objOffset, gen: genNum });
+    }
+
+    const endObjIdx = body.indexOf('endobj', objOffset);
+    const streamRe = />>\s*stream(?:\r\n|\n|\r)/g;
+    streamRe.lastIndex = objOffset;
+    const streamMatch = streamRe.exec(body);
+    if (streamMatch && (endObjIdx === -1 || streamMatch.index < endObjIdx)) {
+      const streamIdx = body.indexOf('stream', streamMatch.index);
+      const headerSlice = body.slice(objOffset, streamIdx);
+      const lenMatch = headerSlice.match(/\/Length\s+(\d+)\b(?!\s+\d+\s+R)/);
+      const afterStreamKw = streamMatch.index + streamMatch[0].length;
+      if (lenMatch) {
+        const declaredLen = Number(lenMatch[1]);
+        const endStreamSearchFrom = afterStreamKw + declaredLen;
+        const endStreamIdx = body.indexOf('endstream', endStreamSearchFrom);
+        const endAfter = endStreamIdx !== -1 ? body.indexOf('endobj', endStreamIdx) : -1;
+        pos = endAfter !== -1 ? endAfter + 6 : endStreamIdx !== -1 ? endStreamIdx + 9 : endObjIdx !== -1 ? endObjIdx + 6 : body.length;
+        continue;
+      }
+      const endStreamIdx = body.indexOf('endstream', afterStreamKw);
+      if (endStreamIdx !== -1) {
+        const endAfter = body.indexOf('endobj', endStreamIdx);
+        pos = endAfter !== -1 ? endAfter + 6 : endStreamIdx + 9;
+        continue;
+      }
+    }
+    pos = endObjIdx !== -1 ? endObjIdx + 6 : objOffset + m[0].length;
+  }
+
+  if (entries.size === 0) return bytes;
+
+  let maxObj = 0;
+  for (const objNum of entries.keys()) {
+    if (objNum > maxObj) maxObj = objNum;
+  }
+  const size = maxObj + 1;
+
+  const lines: string[] = [`xref`, `0 ${size}`, `0000000000 65535 f `];
+  for (let i = 1; i < size; i++) {
+    const entry = entries.get(i);
+    if (entry) {
+      lines.push(`${String(entry.offset).padStart(10, '0')} ${String(entry.gen).padStart(5, '0')} n `);
+    } else {
+      lines.push(`0000000000 65535 f `);
+    }
+  }
+
+  let trailerDict = trailerSection.slice(dictStart, dictEnd + 2);
+  trailerDict = trailerDict.replace(/\/Size\s+\d+/, `/Size ${size}`);
+  // Remove stale /Prev pointer because this is a flattened full xref table
+  trailerDict = trailerDict.replace(/\s*\/Prev\s+\d+/, '');
+
+  const xrefStart = body.length;
+  const trailerBlock = `${lines.join('\n')}\n\ntrailer\n${trailerDict}\n\nstartxref\n${xrefStart}\n%%EOF\n`;
+  const rebuilt = Buffer.concat([Buffer.from(bytes.subarray(0, xrefStart)), Buffer.from(trailerBlock, 'latin1')]);
+  return new Uint8Array(rebuilt);
+}
+
+export function needsPdfCompatRewrite(bytes: Uint8Array): boolean {
+  const s = Buffer.from(bytes).toString('latin1');
+  if (s.includes('/Type /ObjStm') || s.includes('/Type /XRef') || !s.endsWith('%%EOF\n')) {
+    return true;
+  }
+  const sxMatches = s.match(/startxref\s+(\d+)/g);
+  if (!sxMatches) return true;
+  const sx = Number(sxMatches[sxMatches.length - 1].match(/(\d+)/)?.[1]);
+  if (!Number.isFinite(sx) || sx <= 0 || sx >= s.length) return true;
+
+  const tail = s.slice(sx);
+  const head = tail.match(/^xref\s+(\d+)\s+(\d+)/);
+  if (!head) return true;
+  const startObj = Number(head[1]);
+  const count = Number(head[2]);
+  const sizeMatch = tail.match(/\/Size\s+(\d+)/);
+  if (!sizeMatch || Number(sizeMatch[1]) !== startObj + count) {
+    return true;
+  }
+
+  // Verify every `n` entry points to the exact `<objNum> <gen> obj` header
+  const rows = [...tail.matchAll(/^(\d{10}) (\d{5}) ([nf])\s*$/gm)];
+  if (rows.length < count) return true;
+  for (let i = 0; i < count; i++) {
+    const [, offStr, genStr, flag] = rows[i];
+    if (flag !== 'n') continue;
+    const objNum = startObj + i;
+    const gen = Number(genStr);
+    const off = Number(offStr);
+    const hdr = s.slice(off, off + 28).match(/^(\d+)\s+(\d+)\s+obj\b/);
+    if (!hdr || Number(hdr[1]) !== objNum || Number(hdr[2]) !== gen) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function saveCompatPdf(pdfDoc: PDFDocument): Promise<Uint8Array> {
+  dedupeIndirectObjectGenerations(pdfDoc);
   const bytes = await pdfDoc.save({ useObjectStreams: false });
-  if (bytes.length > 0 && bytes[bytes.length - 1] === 0x0a) return bytes;
-  const out = new Uint8Array(bytes.length + 1);
-  out.set(bytes, 0);
-  out[bytes.length] = 0x0a;
+  const rebuilt = needsPdfCompatRewrite(bytes) ? rebuildClassicXref(bytes) : bytes;
+  if (rebuilt.length > 0 && rebuilt[rebuilt.length - 1] === 0x0a) return rebuilt;
+  const out = new Uint8Array(rebuilt.length + 1);
+  out.set(rebuilt, 0);
+  out[rebuilt.length] = 0x0a;
   return out;
 }
 
