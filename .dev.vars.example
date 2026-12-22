@@ -4,3 +4,6 @@ DATA_KEY=0000000000000000000000000000000000000000000000000000000000000000
 BOOTSTRAP_SECRET=replace-with-a-strong-setup-passphrase
 # Optional one-line billing address printed on generated driver invoices:
 BILL_TO_ADDRESS=
+# Optional Resend email credentials for sending signed contracts on driver approval:
+RESEND_API_KEY=
+EMAIL_FROM=Flyvan Express <connect@flyvanexpress.com>

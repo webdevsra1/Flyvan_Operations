@@ -12,6 +12,7 @@ import { randomToken, sha256Hex, unsealFromR2, unsealText } from '../lib/crypto'
 import { emailSchema } from '../lib/validation';
 import { checkRateLimit, getClientIp, stationAllowed, verifyUserPassword, type AppVariables, type AuthUser } from '../services/auth';
 import { recordAudit } from '../services/audit';
+import { sendOnboardingInviteEmail, sendSignedContractsEmail } from '../services/email';
 import { rewritePdfClassicXref } from '../services/pdf';
 import { Layout } from '../views/layout';
 import { Alert, Badge, Card, DataTable, Field, PrimaryButton, SecondaryButton } from '../views/ui';
@@ -32,6 +33,7 @@ interface DriverRow {
   sin_encrypted: string | null;
   work_declaration_at: string | null;
   work_declaration_text: string | null;
+  contracts_emailed_at: string | null;
 }
 
 interface SubmissionRow {
@@ -86,6 +88,7 @@ interface ActiveContractRow {
   id: number;
   title: string;
   kind: 'general' | 'rental';
+  uploaded_at?: string;
 }
 
 interface DriverDetailsBundle {
@@ -357,8 +360,13 @@ function DriverExpandedPanel({
 
       {bundle.signatures.length > 0 ? (
         <details class="rounded-xl border border-slate-200 bg-white p-3">
-          <summary class="cursor-pointer text-sm font-bold text-slate-900">
-            Signed Documents ({bundle.signatures.length})
+          <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-sm font-bold text-slate-900">
+            <span>Signed Documents ({bundle.signatures.length})</span>
+            {d.contracts_emailed_at ? (
+              <Badge text={`Emailed ${formatTorontoTimestamp(d.contracts_emailed_at)}`} tone="green" />
+            ) : (
+              <Badge text="Not emailed yet" tone="amber" />
+            )}
           </summary>
           <div class="mt-3 space-y-2">
             {bundle.signatures.map((s) => (
@@ -372,6 +380,18 @@ function DriverExpandedPanel({
                 </a>
               </div>
             ))}
+            {d.email && (
+              <div class="border-t border-slate-100 pt-3">
+                <form method="post" action={`${prefix}/contracts/email`}>
+                  <button
+                    type="submit"
+                    class="inline-flex h-8 items-center rounded-lg border border-brand-200 bg-brand-50 px-3 text-xs font-semibold text-brand-700 hover:bg-brand-100 cursor-pointer"
+                  >
+                    Email Signed Contracts to {d.email}
+                  </button>
+                </form>
+              </div>
+            )}
           </div>
         </details>
       ) : (
@@ -532,7 +552,12 @@ function DriverExpandedPanel({
                 {generalContracts.map((cDoc) => (
                   <label class="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm hover:bg-slate-50">
                     <input type="checkbox" name={`contract_${cDoc.id}`} value="yes" />
-                    <span>{cDoc.title}</span>
+                    <span>
+                      {cDoc.title}
+                      {cDoc.uploaded_at && (
+                        <span class="ml-1.5 text-xs text-slate-500">· {formatTorontoTimestamp(cDoc.uploaded_at)}</span>
+                      )}
+                    </span>
                   </label>
                 ))}
               </div>
@@ -613,6 +638,28 @@ function DriverExpandedPanel({
             <PrimaryButton label="Save Driver" />
           </div>
         </form>
+
+        {user.isAdmin && (
+          <div class="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-rose-200 pt-4">
+            <div class="text-xs text-slate-600">
+              <strong class="text-rose-700">Delete Driver:</strong> Permanently removes drivers who never worked routes or received invoices (and purges their uploaded documents &amp; SIN).
+            </div>
+            <form
+              method="post"
+              action={`${prefix}/delete`}
+              data-confirm-title={`Delete ${d.name}?`}
+              data-confirm-body={`Are you sure you want to permanently delete "${d.name}"${d.driver_code ? ` (${d.driver_code})` : ''}? This removes their profile, onboarding submissions, licence and registration photos, SIN, and signed contracts. Drivers with route or invoice history cannot be deleted — mark them Quit or Inactive instead.`}
+              data-confirm-label="Yes, Delete Driver"
+            >
+              <button
+                type="submit"
+                class="inline-flex h-9 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-rose-300 bg-rose-50 px-3.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 cursor-pointer"
+              >
+                Delete Driver
+              </button>
+            </form>
+          </div>
+        )}
       </details>
     </div>
   );
@@ -669,8 +716,8 @@ driverRoutes.get('/drivers', async (c) => {
     user.isAdmin
       ? c.env.DB.prepare('SELECT * FROM drivers ORDER BY station, name')
       : c.env.DB.prepare('SELECT * FROM drivers WHERE station = ? ORDER BY name').bind(user.station),
-    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'general' ORDER BY id"),
-    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'rental' ORDER BY id DESC LIMIT 1"),
+    c.env.DB.prepare("SELECT id, title, kind, uploaded_at FROM contract_documents WHERE active = 1 AND kind = 'general' ORDER BY id DESC"),
+    c.env.DB.prepare("SELECT id, title, kind, uploaded_at FROM contract_documents WHERE active = 1 AND kind = 'rental' ORDER BY id DESC LIMIT 1"),
     user.isAdmin
       ? c.env.DB.prepare('SELECT * FROM submissions')
       : c.env.DB.prepare('SELECT s.* FROM submissions s JOIN drivers d ON d.id = s.driver_id WHERE d.station = ?').bind(user.station),
@@ -963,8 +1010,8 @@ driverRoutes.get('/onboarding', async (c) => {
            WHERE d.station = ? ${pendingOnly ? 'AND s.id IS NOT NULL' : ''}
            ORDER BY (s.id IS NULL), s.id DESC, d.name`,
         ).bind(user.station),
-    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'general' ORDER BY id"),
-    c.env.DB.prepare("SELECT id, title, kind FROM contract_documents WHERE active = 1 AND kind = 'rental' ORDER BY id DESC LIMIT 1"),
+    c.env.DB.prepare("SELECT id, title, kind, uploaded_at FROM contract_documents WHERE active = 1 AND kind = 'general' ORDER BY id DESC"),
+    c.env.DB.prepare("SELECT id, title, kind, uploaded_at FROM contract_documents WHERE active = 1 AND kind = 'rental' ORDER BY id DESC LIMIT 1"),
   ]);
 
   const drivers = driversRes.results as DriverRow[];
@@ -1278,7 +1325,7 @@ driverRoutes.post('/drivers/:id', async (c) => {
     dataKey: c.env.DATA_KEY,
   });
 
-  return c.redirect(`/drivers?success=${encodeURIComponent('Driver updated.')}#driver-${id}`);
+  return c.redirect('/drivers?success=' + encodeURIComponent('Driver updated.'));
 });
 
 driverRoutes.post('/drivers/:id/quick', async (c) => {
@@ -1308,7 +1355,89 @@ driverRoutes.post('/drivers/:id/quick', async (c) => {
     .bind(status, insurance, new Date().toISOString(), id)
     .run();
 
-  return c.redirect(`/drivers#driver-${id}`);
+  return c.redirect('/drivers?success=' + encodeURIComponent('Driver status updated.'));
+});
+
+driverRoutes.post('/drivers/:id/delete', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+  if (!user.isAdmin) return c.text('Admin access required.', 403);
+
+  const id = Number(c.req.param('id'));
+  const driver = await c.env.DB.prepare('SELECT id, name, driver_code, station FROM drivers WHERE id = ?')
+    .bind(id)
+    .first<{ id: number; name: string; driver_code: string; station: Station }>();
+  if (!driver) return c.redirect('/drivers?error=' + encodeURIComponent('Driver not found.'));
+
+  const [
+    routesCountRes,
+    eventsCountRes,
+    invoicesCountRes,
+    licenceKeysRes,
+    vehicleKeysRes,
+    sigKeysRes,
+    inviteContractKeysRes,
+  ] = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM routes WHERE driver_id = ?').bind(id),
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM route_events WHERE source_driver_id = ? OR recipient_id = ?').bind(id, id),
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM invoice_checks WHERE driver_id = ?').bind(id),
+    c.env.DB.prepare('SELECT r2_key FROM licence_photos WHERE driver_id = ?').bind(id),
+    c.env.DB.prepare('SELECT r2_key FROM driver_vehicles WHERE driver_id = ? AND r2_key IS NOT NULL').bind(id),
+    c.env.DB.prepare('SELECT personalized_r2_key AS r2_key FROM contract_signatures WHERE driver_id = ?').bind(id),
+    c.env.DB.prepare(
+      `SELECT ic.personalized_r2_key AS r2_key
+       FROM invite_contracts ic
+       JOIN invites i ON i.token_hash = ic.invite_token_hash
+       WHERE i.driver_id = ? AND ic.personalized_r2_key IS NOT NULL`,
+    ).bind(id),
+  ]);
+
+  const routeCount = Number((routesCountRes.results[0] as { n: number } | undefined)?.n ?? 0);
+  const eventCount = Number((eventsCountRes.results[0] as { n: number } | undefined)?.n ?? 0);
+  const invoiceCount = Number((invoicesCountRes.results[0] as { n: number } | undefined)?.n ?? 0);
+
+  if (routeCount > 0 || eventCount > 0 || invoiceCount > 0) {
+    return c.redirect(
+      `/drivers?error=${encodeURIComponent(
+        `Cannot delete "${driver.name}" because they have history on file (${routeCount} route${routeCount === 1 ? '' : 's'}, ${eventCount} event${eventCount === 1 ? '' : 's'}, ${invoiceCount} invoice${invoiceCount === 1 ? '' : 's'}). Set their status to Quit or Inactive instead.`,
+      )}#driver-${id}`,
+    );
+  }
+
+  const r2Keys = [
+    ...new Set(
+      [
+        ...(licenceKeysRes.results as { r2_key: string }[]),
+        ...(vehicleKeysRes.results as { r2_key: string }[]),
+        ...(sigKeysRes.results as { r2_key: string }[]),
+        ...(inviteContractKeysRes.results as { r2_key: string }[]),
+      ]
+        .map((r) => r.r2_key)
+        .filter(Boolean),
+    ),
+  ];
+
+  // Delete driver row (ON DELETE CASCADE removes invites, submissions, vehicles, photos, signatures, availability)
+  await c.env.DB.prepare('DELETE FROM drivers WHERE id = ?').bind(id).run();
+
+  if (r2Keys.length > 0) {
+    await Promise.all(r2Keys.map((k) => c.env.FILES.delete(k).catch(() => {})));
+  }
+
+  await recordAudit({
+    db: c.env.DB,
+    actorUserId: user.id,
+    actorUsername: user.username,
+    action: 'driver_deleted',
+    targetType: 'driver',
+    targetId: id,
+    station: driver.station,
+    details: { name: driver.name, driverCode: driver.driver_code, purgedFiles: r2Keys.length },
+    ip: getClientIp(c),
+    dataKey: c.env.DATA_KEY,
+  });
+
+  return c.redirect('/drivers?success=' + encodeURIComponent(`Deleted driver "${driver.name}".`));
 });
 
 driverRoutes.post('/drivers/:id/invite', async (c) => {
@@ -1406,6 +1535,12 @@ driverRoutes.post('/drivers/:id/invite', async (c) => {
           </textarea>
           <div class="flex flex-wrap items-center gap-3">
             <SecondaryButton label="Copy Onboarding Link" dataCopy="invite-link-box" />
+            {driver.email && (
+              <form method="post" action={`/drivers/${id}/invite/email`}>
+                <input type="hidden" name="invite_url" value={shareUrl} />
+                <PrimaryButton label={`Email Link to ${driver.email}`} className="!px-3.5" />
+              </form>
+            )}
             <span data-copy-status role="status" class="text-xs font-semibold text-emerald-700" />
             <a href={shareUrl} target="_blank" rel="noopener" class="text-xs font-semibold text-brand-700 hover:underline">
               Open link for testing
@@ -1417,6 +1552,173 @@ driverRoutes.post('/drivers/:id/invite', async (c) => {
         </div>
       </Card>
     </Layout>,
+  );
+});
+
+driverRoutes.post('/drivers/:id/invite/email', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const id = Number(c.req.param('id'));
+  const driver = await c.env.DB.prepare('SELECT id, name, email, station FROM drivers WHERE id = ?')
+    .bind(id)
+    .first<{ id: number; name: string; email: string; station: Station }>();
+  if (!driver || !stationAllowed(user, driver.station)) {
+    return c.text('Driver unavailable.', 404);
+  }
+
+  const body = await c.req.parseBody();
+  const inviteUrl = String(body.invite_url ?? '').trim();
+  const origin = new URL(c.req.url).origin;
+  if (!inviteUrl.startsWith(`${origin}/onboard/`) || inviteUrl.length > 260) {
+    return c.redirect('/drivers?error=' + encodeURIComponent('Invalid onboarding invite URL.'));
+  }
+
+  const result = await sendOnboardingInviteEmail({
+    env: c.env,
+    to: driver.email,
+    driverName: driver.name,
+    inviteUrl,
+  });
+
+  await recordAudit({
+    db: c.env.DB,
+    actorUserId: user.id,
+    actorUsername: user.username,
+    action: result.sent ? 'invite_emailed' : 'invite_email_skipped',
+    targetType: 'driver',
+    targetId: id,
+    station: driver.station,
+    details: { to: driver.email, reason: result.reason ?? null },
+    ip: getClientIp(c),
+    dataKey: c.env.DATA_KEY,
+  });
+
+  if (result.sent) {
+    return c.redirect('/drivers?success=' + encodeURIComponent(`Emailed onboarding link to ${driver.email}.`));
+  }
+  return c.redirect('/drivers?error=' + encodeURIComponent(result.reason || 'Could not send invite email.'));
+});
+
+async function deliverSignedContractsEmail(params: {
+  env: Env;
+  driverId: number;
+  driverName: string;
+  driverCode: string;
+  toEmail: string;
+  station: Station;
+  actor: AuthUser;
+  ip: string;
+}): Promise<{ sent: boolean; count: number; reason?: string }> {
+  const sigRows = (
+    await params.env.DB.prepare(
+      `SELECT cs.id, cs.document_id, cs.invite_token_hash, cs.document_sha256, cs.personalized_r2_key, cs.signer_name, cd.title
+       FROM contract_signatures cs
+       JOIN contract_documents cd ON cd.id = cs.document_id
+       WHERE cs.driver_id = ?
+       ORDER BY cs.signed_at DESC, cs.id DESC`,
+    )
+      .bind(params.driverId)
+      .all<{
+        id: number;
+        document_id: number;
+        invite_token_hash: string;
+        document_sha256: string;
+        personalized_r2_key: string;
+        signer_name: string;
+        title: string;
+      }>()
+  ).results;
+
+  // Deduplicate to latest signature per document_id so driver gets the latest executed copy of each contract
+  const latestByDoc = new Map<number, (typeof sigRows)[number]>();
+  for (const s of sigRows) {
+    if (!latestByDoc.has(s.document_id)) latestByDoc.set(s.document_id, s);
+  }
+  const toSend = [...latestByDoc.values()];
+  if (toSend.length === 0) {
+    return { sent: false, count: 0, reason: 'No signed contracts on file.' };
+  }
+
+  const attachments: Array<{ filename: string; bytes: Uint8Array }> = [];
+  for (const s of toSend) {
+    const bytes = await unsealFromR2(
+      params.env.FILES,
+      s.personalized_r2_key,
+      `invite-contract/${s.invite_token_hash}/${s.document_id}`,
+      params.env.DATA_KEY,
+    );
+    if (!bytes) continue;
+    if ((await sha256Hex(bytes)) !== s.document_sha256) continue;
+    const rawStr = Buffer.from(bytes).toString('latin1');
+    const compatBytes =
+      rawStr.includes('/Type /ObjStm') || rawStr.includes('/Type /XRef') || !rawStr.endsWith('%%EOF\n')
+        ? await rewritePdfClassicXref(bytes)
+        : bytes;
+    const cleanTitle = s.title.replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || `Contract-${s.id}`;
+    attachments.push({ filename: `Flyvan-${cleanTitle}.pdf`, bytes: compatBytes });
+  }
+
+  const result = await sendSignedContractsEmail({
+    env: params.env,
+    to: params.toEmail,
+    driverName: params.driverName,
+    driverCode: params.driverCode,
+    attachments,
+  });
+
+  if (result.sent) {
+    await params.env.DB.prepare('UPDATE drivers SET contracts_emailed_at = ? WHERE id = ?')
+      .bind(new Date().toISOString(), params.driverId)
+      .run();
+  }
+
+  await recordAudit({
+    db: params.env.DB,
+    actorUserId: params.actor.id,
+    actorUsername: params.actor.username,
+    action: result.sent ? 'contracts_emailed' : 'contracts_email_skipped',
+    targetType: 'driver',
+    targetId: params.driverId,
+    station: params.station,
+    details: { to: params.toEmail, count: attachments.length, reason: result.reason ?? null, resendId: result.id ?? null },
+    ip: params.ip,
+    dataKey: params.env.DATA_KEY,
+  });
+
+  return { sent: result.sent, count: attachments.length, reason: result.reason };
+}
+
+driverRoutes.post('/drivers/:id/contracts/email', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const id = Number(c.req.param('id'));
+  const driver = await c.env.DB.prepare('SELECT id, name, driver_code, email, station FROM drivers WHERE id = ?')
+    .bind(id)
+    .first<{ id: number; name: string; driver_code: string; email: string; station: Station }>();
+  if (!driver || !stationAllowed(user, driver.station)) {
+    return c.text('Driver unavailable.', 404);
+  }
+
+  const emailRes = await deliverSignedContractsEmail({
+    env: c.env,
+    driverId: driver.id,
+    driverName: driver.name,
+    driverCode: driver.driver_code,
+    toEmail: driver.email,
+    station: driver.station,
+    actor: user,
+    ip: getClientIp(c),
+  });
+
+  if (emailRes.sent) {
+    return c.redirect(
+      `/drivers?success=${encodeURIComponent(`Emailed ${emailRes.count} signed contract${emailRes.count === 1 ? '' : 's'} to ${driver.email}.`)}#driver-${id}`,
+    );
+  }
+  return c.redirect(
+    `/drivers?error=${encodeURIComponent(emailRes.reason || 'Could not send signed contracts email.')}#driver-${id}`,
   );
 });
 
@@ -1532,7 +1834,26 @@ driverRoutes.post('/drivers/:id/approve', async (c) => {
     dataKey: c.env.DATA_KEY,
   });
 
-  return c.redirect(`/drivers?success=${encodeURIComponent(`Approved onboarding for ${update.name}.`)}#driver-${id}`);
+  let emailNote = '';
+  if (update.email) {
+    const emailRes = await deliverSignedContractsEmail({
+      env: c.env,
+      driverId: id,
+      driverName: update.name,
+      driverCode: update.driver_code,
+      toEmail: update.email,
+      station: driver.station,
+      actor: user,
+      ip: getClientIp(c),
+    });
+    if (emailRes.sent) {
+      emailNote = ` Emailed ${emailRes.count} signed contract${emailRes.count === 1 ? '' : 's'} to ${update.email}.`;
+    } else if (emailRes.count > 0 && emailRes.reason) {
+      emailNote = ` (Email not sent: ${emailRes.reason})`;
+    }
+  }
+
+  return c.redirect(`/drivers?success=${encodeURIComponent(`Approved onboarding for ${update.name}.${emailNote}`)}#driver-${id}`);
 });
 
 driverRoutes.post('/drivers/:id/reject', async (c) => {

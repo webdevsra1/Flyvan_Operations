@@ -17,7 +17,12 @@ import {
 } from '../lib/validation';
 import { getClientIp, type AppVariables } from '../services/auth';
 import { hashIp, recordAudit } from '../services/audit';
-import { personalizeContractPdf } from '../services/pdf';
+import {
+  extractAllPagesLayoutText,
+  personalizeContractPdf,
+  rewritePdfClassicXref,
+  stampSignatureOnContractPdf,
+} from '../services/pdf';
 import { Layout } from '../views/layout';
 import { Alert, Card, Field, PrimaryButton } from '../views/ui';
 
@@ -122,17 +127,117 @@ onboardingRoutes.get('/onboard/:token/contracts/:docId', async (c) => {
   if (!bytes) return c.text('Contract file unavailable.', 404);
 
   const isDownload = c.req.query('download') === '1';
+  const rawStr = Buffer.from(bytes).toString('latin1');
+  const needsCompat =
+    rawStr.includes('/Type /ObjStm') ||
+    rawStr.includes('/Type /XRef') ||
+    !rawStr.endsWith('%%EOF\n');
+  const outBytes = needsCompat ? await rewritePdfClassicXref(bytes) : bytes;
 
-  return new Response(bytes, {
+  return new Response(outBytes, {
     headers: {
       'Content-Type': 'application/pdf',
       'Content-Disposition': `${isDownload ? 'attachment' : 'inline'}; filename="flyvan-contract-${docId}.pdf"`,
-      'Content-Length': String(bytes.byteLength),
+      'Content-Length': String(outBytes.byteLength),
       'Cache-Control': 'private, must-revalidate',
       'Content-Security-Policy': "frame-ancestors 'none'",
       'X-Content-Type-Options': 'nosniff',
     },
   });
+});
+
+onboardingRoutes.get('/onboard/:token/contracts/:docId/read', async (c) => {
+  const rawToken = c.req.param('token');
+  const docId = Number(c.req.param('docId'));
+  const invite = await loadValidInvite(c.env.DB, rawToken);
+  if (!invite || !invite.identity_name) {
+    return c.html(
+      <Layout title="Contract Unavailable">
+        <Alert message="Confirm your legal name and Driver ID before reading this contract." />
+      </Layout>,
+      404,
+    );
+  }
+
+  const row = await c.env.DB.prepare(
+    `SELECT cd.title, ic.personalized_r2_key
+     FROM invite_contracts ic
+     JOIN contract_documents cd ON cd.id = ic.document_id
+     WHERE ic.invite_token_hash = ? AND ic.document_id = ?`,
+  )
+    .bind(invite.token_hash, docId)
+    .first<{ title: string; personalized_r2_key: string | null }>();
+
+  if (!row?.personalized_r2_key) {
+    return c.html(
+      <Layout title="Contract Unavailable">
+        <Alert message="This contract PDF has not been prepared yet. Please go back and confirm your name and Driver ID." />
+      </Layout>,
+      404,
+    );
+  }
+
+  const bytes = await unsealFromR2(
+    c.env.FILES,
+    row.personalized_r2_key,
+    `invite-contract/${invite.token_hash}/${docId}`,
+    c.env.DATA_KEY,
+  );
+  if (!bytes) return c.text('Contract file unavailable.', 404);
+
+  let pageTexts: string[] = [];
+  try {
+    pageTexts = await extractAllPagesLayoutText(bytes);
+  } catch {
+    pageTexts = [];
+  }
+
+  return c.html(
+    <Layout
+      title={row.title}
+      subtitle={`Personalized for ${invite.identity_name} · Driver ID ${invite.identity_code}`}
+    >
+      <div class="mx-auto max-w-3xl space-y-4">
+        <div class="flex flex-wrap items-center gap-2">
+          <a
+            href={`/onboard/${rawToken}`}
+            class="inline-flex h-10 items-center rounded-lg bg-brand-600 px-4 text-sm font-semibold text-white hover:bg-brand-700"
+          >
+            ← Back to Onboarding Form
+          </a>
+          <a
+            href={`/onboard/${rawToken}/contracts/${docId}`}
+            target="_blank"
+            rel="noopener"
+            class="inline-flex h-10 items-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Open Original PDF
+          </a>
+          <a
+            href={`/onboard/${rawToken}/contracts/${docId}?download=1`}
+            class="inline-flex h-10 items-center rounded-lg border border-brand-200 bg-brand-50 px-4 text-sm font-semibold text-brand-700 hover:bg-brand-100"
+          >
+            Download PDF
+          </a>
+        </div>
+
+        {pageTexts.length > 0 && pageTexts.some((t) => t.trim()) ? (
+          pageTexts.map((txt, idx) => (
+            <Card title={pageTexts.length > 1 ? `Page ${idx + 1} of ${pageTexts.length}` : undefined}>
+              <pre class="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-slate-800">{txt}</pre>
+            </Card>
+          ))
+        ) : (
+          <Card>
+            <Alert
+              tone="warning"
+              message="This PDF appears to be scanned as an image rather than text. Use Download PDF above to view it on your device."
+            />
+          </Card>
+        )}
+      </div>
+    </Layout>,
+  );
 });
 
 onboardingRoutes.get('/onboard/:token/identity', async (c) => {
@@ -308,6 +413,7 @@ function renderOnboardingForm(
   contracts: InvitedContractRow[],
   values: FormValues,
   errorMsg?: string,
+  contractPreviews: Map<number, string[]> = new Map(),
 ) {
   const generalDocs = contracts.filter((d) => d.kind !== 'rental');
   const rentalDocs = contracts.filter((d) => d.kind === 'rental');
@@ -497,81 +603,137 @@ function renderOnboardingForm(
           {hasContracts && (
             <Card
               title="5. Review & Sign Your Contracts"
-              subtitle="Open and read each PDF with your confirmed name and Driver ID, tick each review box, and type your exact legal name to sign electronically."
+              subtitle="Read each agreement right below (or open/download the PDF), tick each review box, and type your exact legal name to sign electronically. Your signed name and date are stamped onto the bottom of each PDF."
             >
               <div class="space-y-4">
-                {generalDocs.map((d) => (
-                  <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <strong class="text-sm text-slate-900">{d.title}</strong>
-                      <div class="flex flex-wrap items-center gap-2">
-                        <a
-                          href={`/onboard/${rawToken}/contracts/${d.id}`}
-                          target="_blank"
-                          rel="noopener"
-                          class="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
-                        >
-                          Open PDF
-                        </a>
-                        <a
-                          href={`/onboard/${rawToken}/contracts/${d.id}?download=1`}
-                          class="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-50"
-                        >
-                          Download PDF
-                        </a>
+                {generalDocs.map((d) => {
+                  const previewPages = contractPreviews.get(d.id) ?? [];
+                  return (
+                    <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <strong class="text-sm text-slate-900">{d.title}</strong>
+                        <div class="flex flex-wrap items-center gap-2">
+                          <a
+                            href={`/onboard/${rawToken}/contracts/${d.id}/read`}
+                            class="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
+                          >
+                            Read Agreement
+                          </a>
+                          <a
+                            href={`/onboard/${rawToken}/contracts/${d.id}`}
+                            target="_blank"
+                            rel="noopener"
+                            class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            Open PDF
+                          </a>
+                          <a
+                            href={`/onboard/${rawToken}/contracts/${d.id}?download=1`}
+                            class="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-50"
+                          >
+                            Download PDF
+                          </a>
+                        </div>
                       </div>
+                      {previewPages.some((t) => t.trim()) && (
+                        <details class="mt-3 rounded-lg border border-slate-200 bg-white">
+                          <summary class="cursor-pointer px-3 py-2 text-xs font-semibold text-brand-700 hover:bg-slate-50">
+                            Preview agreement text here ▾
+                          </summary>
+                          <div class="max-h-72 overflow-y-auto border-t border-slate-200 p-3 space-y-3">
+                            {previewPages.map((txt, idx) => (
+                              <div>
+                                {previewPages.length > 1 && (
+                                  <div class="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                    Page {idx + 1}
+                                  </div>
+                                )}
+                                <pre class="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-slate-800">{txt}</pre>
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
+                      <label class="mt-3 flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
+                        <input
+                          type="checkbox"
+                          name={`contract_${d.id}`}
+                          value="reviewed"
+                          required
+                          checked={values.reviewedIds.has(d.id)}
+                        />
+                        <span>I have reviewed and agree to {d.title}</span>
+                      </label>
                     </div>
-                    <label class="mt-3 flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
-                      <input
-                        type="checkbox"
-                        name={`contract_${d.id}`}
-                        value="reviewed"
-                        required
-                        checked={values.reviewedIds.has(d.id)}
-                      />
-                      <span>I have reviewed and agree to {d.title}</span>
-                    </label>
-                  </div>
-                ))}
+                  );
+                })}
 
                 {rentalDocs.length > 0 && (
                   <div id="rental-contracts" class={`space-y-3 rounded-xl border border-brand-200 bg-brand-50/50 p-4 ${values.vehicle_choice === 'rental' ? '' : 'hidden'}`}>
                     <div>
                       <h3 class="text-sm font-bold text-brand-900">Flyvan Vehicle Rental Agreement</h3>
-                      <p class="text-xs text-slate-600">Required when selecting a Flyvan van. Daily rates are listed inside the PDF.</p>
+                      <p class="text-xs text-slate-600">Required when selecting a Flyvan van. Daily rates are listed inside the agreement.</p>
                     </div>
-                    {rentalDocs.map((d) => (
-                      <div class="rounded-lg border border-brand-200 bg-white p-3.5">
-                        <div class="flex flex-wrap items-center justify-between gap-2">
-                          <strong class="text-sm text-slate-900">{d.title}</strong>
-                          <div class="flex flex-wrap items-center gap-2">
-                            <a
-                              href={`/onboard/${rawToken}/contracts/${d.id}`}
-                              target="_blank"
-                              rel="noopener"
-                              class="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
-                            >
-                              Open PDF
-                            </a>
-                            <a
-                              href={`/onboard/${rawToken}/contracts/${d.id}?download=1`}
-                              class="rounded-lg bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-100"
-                            >
-                              Download PDF
-                            </a>
+                    {rentalDocs.map((d) => {
+                      const previewPages = contractPreviews.get(d.id) ?? [];
+                      return (
+                        <div class="rounded-lg border border-brand-200 bg-white p-3.5">
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <strong class="text-sm text-slate-900">{d.title}</strong>
+                            <div class="flex flex-wrap items-center gap-2">
+                              <a
+                                href={`/onboard/${rawToken}/contracts/${d.id}/read`}
+                                class="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
+                              >
+                                Read Agreement
+                              </a>
+                              <a
+                                href={`/onboard/${rawToken}/contracts/${d.id}`}
+                                target="_blank"
+                                rel="noopener"
+                                class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                Open PDF
+                              </a>
+                              <a
+                                href={`/onboard/${rawToken}/contracts/${d.id}?download=1`}
+                                class="rounded-lg bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-100"
+                              >
+                                Download PDF
+                              </a>
+                            </div>
                           </div>
+                          {previewPages.some((t) => t.trim()) && (
+                            <details class="mt-3 rounded-lg border border-slate-200 bg-slate-50/50">
+                              <summary class="cursor-pointer px-3 py-2 text-xs font-semibold text-brand-700 hover:bg-slate-100">
+                                Preview agreement text here ▾
+                              </summary>
+                              <div class="max-h-72 overflow-y-auto border-t border-slate-200 bg-white p-3 space-y-3">
+                                {previewPages.map((txt, idx) => (
+                                  <div>
+                                    {previewPages.length > 1 && (
+                                      <div class="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                        Page {idx + 1}
+                                      </div>
+                                    )}
+                                    <pre class="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-slate-800">{txt}</pre>
+                                  </div>
+                                ))}
+                              </div>
+                            </details>
+                          )}
+                          <label class="mt-3 flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
+                            <input
+                              type="checkbox"
+                              name={`contract_${d.id}`}
+                              value="reviewed"
+                              checked={values.reviewedIds.has(d.id)}
+                            />
+                            <span>I have reviewed and agree to {d.title}</span>
+                          </label>
                         </div>
-                        <label class="mt-3 flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
-                          <input
-                            type="checkbox"
-                            name={`contract_${d.id}`}
-                            value="reviewed"
-                            checked={values.reviewedIds.has(d.id)}
-                          />
-                          <span>I have reviewed and agree to {d.title}</span>
-                        </label>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
@@ -614,6 +776,32 @@ function renderOnboardingForm(
   );
 }
 
+async function loadContractPreviews(
+  env: Env,
+  tokenHash: string,
+  contracts: InvitedContractRow[],
+): Promise<Map<number, string[]>> {
+  const previews = new Map<number, string[]>();
+  await Promise.all(
+    contracts.map(async (doc) => {
+      if (!doc.personalized_r2_key) return;
+      try {
+        const bytes = await unsealFromR2(
+          env.FILES,
+          doc.personalized_r2_key,
+          `invite-contract/${tokenHash}/${doc.id}`,
+          env.DATA_KEY,
+        );
+        if (!bytes) return;
+        previews.set(doc.id, await extractAllPagesLayoutText(bytes));
+      } catch {
+        // Leave preview empty if extraction fails; Open/Download PDF links remain available
+      }
+    }),
+  );
+  return previews;
+}
+
 onboardingRoutes.get('/onboard/:token', async (c) => {
   const rawToken = c.req.param('token');
   const invite = await loadValidInvite(c.env.DB, rawToken);
@@ -631,27 +819,36 @@ onboardingRoutes.get('/onboard/:token', async (c) => {
     return c.redirect(`/onboard/${rawToken}/identity`);
   }
 
+  const previews = await loadContractPreviews(c.env, invite.token_hash, contracts);
+
   return c.html(
-    renderOnboardingForm(rawToken, invite, contracts, {
-      name: invite.identity_name || invite.driver_name,
-      driver_code: invite.identity_code || invite.driver_code || '',
-      street: '',
-      unit: '',
-      city: '',
-      province: '',
-      postal: '',
-      phone: '',
-      email: '',
-      vehicle_choice: '',
-      van_make: '',
-      van_model: '',
-      van_year: '',
-      plate: '',
-      work_declaration: false,
-      signature_name: '',
-      signature_consent: false,
-      reviewedIds: new Set(),
-    }),
+    renderOnboardingForm(
+      rawToken,
+      invite,
+      contracts,
+      {
+        name: invite.identity_name || invite.driver_name,
+        driver_code: invite.identity_code || invite.driver_code || '',
+        street: '',
+        unit: '',
+        city: '',
+        province: '',
+        postal: '',
+        phone: '',
+        email: '',
+        vehicle_choice: '',
+        van_make: '',
+        van_model: '',
+        van_year: '',
+        plate: '',
+        work_declaration: false,
+        signature_name: '',
+        signature_consent: false,
+        reviewedIds: new Set(),
+      },
+      undefined,
+      previews,
+    ),
   );
 });
 
@@ -855,6 +1052,28 @@ onboardingRoutes.post('/onboard/:token', async (c) => {
     ];
 
     for (const doc of applicableContracts) {
+      let signedKey = doc.personalized_r2_key!;
+      let signedSha = doc.personalized_sha256!;
+      const unsignedBytes = await unsealFromR2(
+        c.env.FILES,
+        doc.personalized_r2_key!,
+        `invite-contract/${invite.token_hash}/${doc.id}`,
+        c.env.DATA_KEY,
+      );
+      if (unsignedBytes) {
+        const stamped = await stampSignatureOnContractPdf(unsignedBytes, values.signature_name, now);
+        signedSha = await sha256Hex(stamped);
+        signedKey = `invites/${invite.token_hash}/signed-${doc.id}.pdf`;
+        await sealToR2(
+          c.env.FILES,
+          signedKey,
+          stamped,
+          `invite-contract/${invite.token_hash}/${doc.id}`,
+          c.env.DATA_KEY,
+          { sha256: signedSha, signer: values.signature_name, signed_at: now },
+        );
+      }
+
       statements.push(
         c.env.DB.prepare(
           `INSERT INTO contract_signatures (driver_id, document_id, invite_token_hash, document_sha256, personalized_r2_key, signer_name, signed_at, consent_text, ip_hash)
@@ -863,8 +1082,8 @@ onboardingRoutes.post('/onboard/:token', async (c) => {
           invite.driver_id,
           doc.id,
           invite.token_hash,
-          doc.personalized_sha256!,
-          doc.personalized_r2_key!,
+          signedSha,
+          signedKey,
           values.signature_name,
           now,
           SIGNATURE_CONSENT_TEXT,

@@ -561,6 +561,47 @@
     });
   }
 
+  // Styled confirmation dialog for destructive forms (e.g. Delete Driver)
+  const confirmDialog = document.getElementById('confirm-delete-dialog');
+  const confirmTitle = document.getElementById('confirm-delete-title');
+  const confirmBody = document.getElementById('confirm-delete-body');
+  const confirmCancel = document.getElementById('confirm-delete-cancel');
+  const confirmSubmit = document.getElementById('confirm-delete-submit');
+  let pendingConfirmForm = null;
+
+  if (confirmDialog && typeof confirmDialog.showModal === 'function') {
+    for (const form of document.querySelectorAll('form[data-confirm-body]')) {
+      form.addEventListener('submit', (e) => {
+        if (form.dataset.confirmed === '1') {
+          form.dataset.confirmed = '';
+          return;
+        }
+        e.preventDefault();
+        pendingConfirmForm = form;
+        if (confirmTitle) confirmTitle.textContent = form.getAttribute('data-confirm-title') || 'Confirm Deletion';
+        if (confirmBody) confirmBody.textContent = form.getAttribute('data-confirm-body') || '';
+        if (confirmSubmit) confirmSubmit.textContent = form.getAttribute('data-confirm-label') || 'Yes, Delete Permanently';
+        confirmDialog.showModal();
+      });
+    }
+    confirmCancel?.addEventListener('click', () => {
+      pendingConfirmForm = null;
+      confirmDialog.close();
+    });
+    confirmDialog.addEventListener('cancel', () => {
+      pendingConfirmForm = null;
+    });
+    confirmSubmit?.addEventListener('click', () => {
+      const form = pendingConfirmForm;
+      pendingConfirmForm = null;
+      confirmDialog.close();
+      if (form) {
+        form.dataset.confirmed = '1';
+        form.submit();
+      }
+    });
+  }
+
   // Toggle Station selector based on Admin vs Supervisor role on /users
   for (const roleSelect of document.querySelectorAll('select[data-role-select]')) {
     const form = roleSelect.closest('form');

@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS drivers (
   sin_encrypted TEXT,
   work_declaration_at TEXT,
   work_declaration_text TEXT,
+  contracts_emailed_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

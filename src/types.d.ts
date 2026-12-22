@@ -5,6 +5,8 @@ declare global {
     DATA_KEY: string;
     BOOTSTRAP_SECRET?: string;
     BILL_TO_ADDRESS?: string;
+    RESEND_API_KEY?: string;
+    EMAIL_FROM?: string;
     RATE_LIMITER: DurableObjectNamespace<RateLimiter>;
   }
 }

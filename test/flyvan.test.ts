@@ -230,6 +230,16 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     });
     expect(identityPost.status).toBe(302);
 
+    // Onboarding page includes inline readable preview + Read Agreement link (works in WhatsApp/iOS without PDF plugin)
+    const onboardPageHtml = await (await driverClient.request(invitePath)).text();
+    expect(onboardPageHtml).toContain(`${invitePath}/contracts/1/read`);
+    expect(onboardPageHtml).toContain('Preview agreement text here');
+    expect(onboardPageHtml).toContain('2027 Driver Services Agreement');
+
+    const readPageHtml = await (await driverClient.request(`${invitePath}/contracts/1/read`)).text();
+    expect(readPageHtml).toContain('Alex Sample');
+    expect(readPageHtml).toContain('2027 Driver Services Agreement');
+
     // Verify personalized PDFs contain confirmed Name, Driver ID, and Toronto date
     // and return PDF-viewer-safe headers (no default-src 'none', no X-Frame-Options: DENY, no no-store)
     const todayText = effectiveDateToronto();
@@ -351,6 +361,12 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(signedPdfStr).not.toContain('/Type /ObjStm');
     expect(signedPdfStr.endsWith('%%EOF\n')).toBe(true);
 
+    // Verify signed PDF contains the bottom electronic signature stamp + date
+    const signedPdfForText = await admin.request('/drivers/1/contracts/1/pdf');
+    const signedText = await extractFirstPageLayoutText(new Uint8Array(await signedPdfForText.arrayBuffer()));
+    expect(signedText).toContain('Electronically signed by Alex Sample');
+    expect(signedText).toContain(todayText);
+
     const signedPreviewRes = await admin.request('/drivers/1/contracts/1/pdf?preview=1');
     expect(signedPreviewRes.status).toBe(200);
     expect(signedPreviewRes.headers.get('content-disposition')).toContain('inline;');
@@ -359,6 +375,10 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     // Signing record shows a single download button (no duplicate Acrobat-compatible button)
     const signingRecordHtml = await (await admin.request('/drivers/1/contracts/1')).text();
     expect(signingRecordHtml).not.toContain('Download Acrobat-Compatible Copy');
+
+    // Resend email button appears once driver has email + signed documents
+    const driversWithEmailBtn = await (await admin.request('/drivers')).text();
+    expect(driversWithEmailBtn).toContain('/drivers/1/contracts/email');
 
     // Admin SIN reveal requires password & logs to audit_logs
     expect((await sup.request('/drivers/1/sin')).status).toBe(403);
@@ -769,6 +789,42 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     // Reports tag cross-station driver allocations
     const reportHtml = await (await admin.request(`/reports?view=daily&day=${tue}`)).text();
     expect(reportHtml).toContain('from Ottawa');
+
+    // Uploading an unused draft contract allows deleting it cleanly; uploading a same-title replacement auto-archives the old one
+    const tempDraftPdf = await PDFDocument.create();
+    tempDraftPdf.addPage([612, 792]);
+    const tempDraftBytes = await tempDraftPdf.save({ useObjectStreams: false });
+    const upDraft = new FormData();
+    upDraft.set('title', 'Temporary Draft Policy');
+    upDraft.set('kind', 'general');
+    upDraft.set('document', new File([tempDraftBytes], 'draft.pdf', { type: 'application/pdf' }));
+    expect((await admin.request('/contracts', { method: 'POST', multipart: upDraft })).status).toBe(302);
+    const contractsHtml = await (await admin.request('/contracts')).text();
+    expect(contractsHtml).toContain('Temporary Draft Policy');
+    expect(contractsHtml).toContain('/contracts/3/delete');
+    expect(contractsHtml).toContain('data-confirm-label="Yes, Delete Contract"');
+    const delDraft = await admin.request('/contracts/3/delete', { method: 'POST' });
+    expect(decodeURIComponent(delDraft.headers.get('location') ?? '')).toContain('Deleted "Temporary Draft Policy"');
+
+    // Deleting a driver with route/invoice history is blocked; deleting an unused driver succeeds
+    const blockedDelDriver = await admin.request('/drivers/1/delete', { method: 'POST' });
+    expect(decodeURIComponent(blockedDelDriver.headers.get('location') ?? '')).toContain('Cannot delete');
+
+    await admin.request('/drivers', {
+      method: 'POST',
+      form: { name: 'No Show Driver', driver_code: 'T9999', station: 'Ottawa', status: 'Onboarding' },
+    });
+    const noShowDriversHtml = await (await admin.request('/drivers')).text();
+    expect(noShowDriversHtml).toContain('/drivers/4/delete');
+    expect(noShowDriversHtml).toContain('confirm-delete-dialog');
+    const delNoShow = await admin.request('/drivers/4/delete', { method: 'POST' });
+    expect(decodeURIComponent(delNoShow.headers.get('location') ?? '')).toContain('Deleted driver "No Show Driver"');
+
+    // Confirm popup wired onto User Remove, and Email PDF button appears on ready invoice
+    const readyInvHtml = await (await admin.request(`/invoices?week=${weekMon}&driver=1`)).text();
+    expect(readyInvHtml).toContain('/invoices/1/email');
+    const usersConfirmHtml = await (await admin.request('/users')).text();
+    expect(usersConfirmHtml).toContain('data-confirm-label="Yes, Remove User"');
 
     // Admin disables supervisor -> active supervisor session is immediately revoked
     await admin.request('/users/2/update', {

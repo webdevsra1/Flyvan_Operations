@@ -4,6 +4,7 @@ import {
   effectiveDateToronto,
   formatMoney,
   formatRatePercent,
+  formatTorontoTimestamp,
   offsetDay,
   parseCents,
   validDay,
@@ -29,56 +30,74 @@ interface TextToken {
   str: string;
 }
 
+function groupPageTextLines(items: Array<{ str?: string; transform?: number[]; width?: number }>): string {
+  const tokens: TextToken[] = [];
+  for (const rawItem of items) {
+    if (!('str' in rawItem) || !rawItem.str) continue;
+    const str = rawItem.str;
+    if (!str.trim()) continue;
+    const transform = rawItem.transform ?? [];
+    tokens.push({
+      x: transform[4] ?? 0,
+      y: transform[5] ?? 0,
+      width: typeof rawItem.width === 'number' ? rawItem.width : 0,
+      str,
+    });
+  }
+
+  tokens.sort((a, b) => b.y - a.y || a.x - b.x);
+  const lines: TextToken[][] = [];
+  for (const token of tokens) {
+    const lastLine = lines[lines.length - 1];
+    if (lastLine && Math.abs(lastLine[0].y - token.y) <= 3.5) {
+      lastLine.push(token);
+    } else {
+      lines.push([token]);
+    }
+  }
+
+  return lines
+    .map((line) => {
+      line.sort((a, b) => a.x - b.x);
+      let out = '';
+      let prevEnd = line[0].x;
+      for (let i = 0; i < line.length; i++) {
+        const t = line[i];
+        if (i > 0) {
+          const gap = t.x - prevEnd;
+          out += gap > 14 ? '   ' : gap > 2 ? ' ' : '';
+        }
+        out += t.str;
+        prevEnd = t.x + t.width;
+      }
+      return out.trimEnd();
+    })
+    .join('\n');
+}
+
 export async function extractFirstPageLayoutText(bytes: Uint8Array): Promise<string> {
   const pdf = await getDocumentProxy(new Uint8Array(bytes), { verbosity: 0 });
   try {
     if (pdf.numPages < 1) return '';
     const page = await pdf.getPage(1);
     const content = await page.getTextContent();
-    const tokens: TextToken[] = [];
+    return groupPageTextLines(content.items as Array<{ str?: string; transform?: number[]; width?: number }>);
+  } finally {
+    await pdf.cleanup();
+    await pdf.loadingTask.destroy();
+  }
+}
 
-    for (const rawItem of content.items) {
-      if (!('str' in rawItem) || !rawItem.str) continue;
-      const str = rawItem.str;
-      if (!str.trim()) continue;
-      const transform = rawItem.transform as number[];
-      tokens.push({
-        x: transform[4] ?? 0,
-        y: transform[5] ?? 0,
-        width: typeof rawItem.width === 'number' ? rawItem.width : 0,
-        str,
-      });
+export async function extractAllPagesLayoutText(bytes: Uint8Array): Promise<string[]> {
+  const pdf = await getDocumentProxy(new Uint8Array(bytes), { verbosity: 0 });
+  try {
+    const pages: string[] = [];
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const page = await pdf.getPage(p);
+      const content = await page.getTextContent();
+      pages.push(groupPageTextLines(content.items as Array<{ str?: string; transform?: number[]; width?: number }>));
     }
-
-    // Group tokens into horizontal lines by Y coordinate (top to bottom)
-    tokens.sort((a, b) => b.y - a.y || a.x - b.x);
-    const lines: TextToken[][] = [];
-    for (const token of tokens) {
-      const lastLine = lines[lines.length - 1];
-      if (lastLine && Math.abs(lastLine[0].y - token.y) <= 3.5) {
-        lastLine.push(token);
-      } else {
-        lines.push([token]);
-      }
-    }
-
-    return lines
-      .map((line) => {
-        line.sort((a, b) => a.x - b.x);
-        let out = '';
-        let prevEnd = line[0].x;
-        for (let i = 0; i < line.length; i++) {
-          const t = line[i];
-          if (i > 0) {
-            const gap = t.x - prevEnd;
-            out += gap > 14 ? '   ' : gap > 2 ? ' ' : '';
-          }
-          out += t.str;
-          prevEnd = t.x + t.width;
-        }
-        return out.trimEnd();
-      })
-      .join('\n');
+    return pages;
   } finally {
     await pdf.cleanup();
     await pdf.loadingTask.destroy();
@@ -156,6 +175,208 @@ async function saveCompatPdf(pdfDoc: PDFDocument): Promise<Uint8Array> {
 
 export async function rewritePdfClassicXref(bytes: Uint8Array): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  return saveCompatPdf(pdfDoc);
+}
+
+export async function stampSignatureOnContractPdf(
+  sourceBytes: Uint8Array,
+  signerName: string,
+  signedAtIso: string,
+): Promise<Uint8Array> {
+  const pageText = await extractFirstPageLayoutText(sourceBytes);
+  const pdfDoc = await PDFDocument.load(sourceBytes, { ignoreEncryption: false });
+  const pages = pdfDoc.getPages();
+  if (!pages.length) {
+    throw new Error('Cannot sign an empty PDF.');
+  }
+
+  const italicFont = await pdfDoc.embedFont(StandardFonts.TimesRomanItalic);
+  const regularFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+
+  const safeName = winAnsiSafe(signerName.trim().replace(/\s+/g, ' '));
+  const dateOnly = winAnsiSafe(effectiveDateToronto());
+  const timestamp = winAnsiSafe(formatTorontoTimestamp(signedAtIso));
+
+  const isDriverAgreement =
+    pageText.includes('2027 Driver Services Agreement') && pageText.includes('Driver legal name:');
+  const isRentalAgreement =
+    pageText.includes('FLYVAN VEHICLE RENTAL AGREEMENT 2027') && pageText.includes('Driver legal name:');
+
+  if (isDriverAgreement) {
+    const page = pages[0];
+    // Stamp italic driver name directly on the "Driver: ______" underline (y=136.9, x=88..286)
+    let sigSize = 12.5;
+    while (italicFont.widthOfTextAtSize(safeName, sigSize) > 184 && sigSize > 7) {
+      sigSize -= 0.5;
+    }
+    page.drawText(safeName, {
+      x: 96,
+      y: 139.5,
+      size: sigSize,
+      font: italicFont,
+      color: rgb(0.08, 0.08, 0.25),
+    });
+
+    // Stamp signing date on the "Date: ______" underline (x=315..450)
+    let dateSize = 9.5;
+    while (regularFont.widthOfTextAtSize(dateOnly, dateSize) > 95 && dateSize > 6.5) {
+      dateSize -= 0.25;
+    }
+    page.drawText(dateOnly, {
+      x: 320,
+      y: 139.5,
+      size: dateSize,
+      font: regularFont,
+      color: rgb(0.08, 0.08, 0.14),
+    });
+
+    page.drawText(winAnsiSafe(`Electronically signed by ${safeName} on ${timestamp} (America/Toronto)`), {
+      x: 54.1,
+      y: 120,
+      size: 7.5,
+      font: regularFont,
+      color: rgb(0.35, 0.35, 0.42),
+    });
+  } else if (isRentalAgreement) {
+    const page = pages[0];
+    const boxX = 52;
+    const boxY = 136;
+    const boxW = 508;
+    const boxH = 78;
+
+    page.drawRectangle({
+      x: boxX,
+      y: boxY,
+      width: boxW,
+      height: boxH,
+      color: rgb(0.97, 0.96, 1),
+      borderColor: rgb(0.32, 0.04, 0.72),
+      borderWidth: 0.9,
+    });
+
+    page.drawText('DRIVER ELECTRONIC SIGNATURE', {
+      x: boxX + 14,
+      y: boxY + boxH - 17,
+      size: 8.5,
+      font: boldFont,
+      color: rgb(0.32, 0.04, 0.72),
+    });
+
+    let sigSize = 15;
+    while (italicFont.widthOfTextAtSize(safeName, sigSize) > 260 && sigSize > 8) {
+      sigSize -= 0.5;
+    }
+    page.drawText(safeName, {
+      x: boxX + 14,
+      y: boxY + 34,
+      size: sigSize,
+      font: italicFont,
+      color: rgb(0.08, 0.08, 0.25),
+    });
+    page.drawLine({
+      start: { x: boxX + 14, y: boxY + 29 },
+      end: { x: boxX + 290, y: boxY + 29 },
+      thickness: 0.6,
+      color: rgb(0.45, 0.45, 0.55),
+    });
+    page.drawText(winAnsiSafe(`Printed Name: ${safeName}`), {
+      x: boxX + 14,
+      y: boxY + 14,
+      size: 8,
+      font: regularFont,
+      color: rgb(0.28, 0.28, 0.36),
+    });
+
+    page.drawText('DATE SIGNED', {
+      x: boxX + 320,
+      y: boxY + boxH - 17,
+      size: 7.5,
+      font: boldFont,
+      color: rgb(0.4, 0.4, 0.5),
+    });
+    page.drawText(dateOnly, {
+      x: boxX + 320,
+      y: boxY + 34,
+      size: 11,
+      font: regularFont,
+      color: rgb(0.08, 0.08, 0.14),
+    });
+    page.drawLine({
+      start: { x: boxX + 320, y: boxY + 29 },
+      end: { x: boxX + boxW - 14, y: boxY + 29 },
+      thickness: 0.6,
+      color: rgb(0.45, 0.45, 0.55),
+    });
+    page.drawText(winAnsiSafe(`${timestamp} (America/Toronto)`), {
+      x: boxX + 320,
+      y: boxY + 14,
+      size: 7.5,
+      font: regularFont,
+      color: rgb(0.35, 0.35, 0.42),
+    });
+  } else {
+    // Generic custom PDF: append a clean, non-overlapping Electronic Signature Page
+    const sigPage = pdfDoc.addPage([612, 792]);
+    sigPage.drawText('Flyvan Express - Electronic Signature Execution', {
+      x: 54,
+      y: 720,
+      size: 16,
+      font: boldFont,
+      color: rgb(0.32, 0.04, 0.72),
+    });
+    sigPage.drawText('This page records the driver electronic signature for the preceding agreement.', {
+      x: 54,
+      y: 696,
+      size: 10,
+      font: regularFont,
+      color: rgb(0.3, 0.3, 0.38),
+    });
+    sigPage.drawRectangle({
+      x: 54,
+      y: 590,
+      width: 504,
+      height: 82,
+      color: rgb(0.97, 0.96, 1),
+      borderColor: rgb(0.32, 0.04, 0.72),
+      borderWidth: 1,
+    });
+    sigPage.drawText(safeName, {
+      x: 68,
+      y: 632,
+      size: 16,
+      font: italicFont,
+      color: rgb(0.08, 0.08, 0.25),
+    });
+    sigPage.drawLine({
+      start: { x: 68, y: 626 },
+      end: { x: 340, y: 626 },
+      thickness: 0.7,
+      color: rgb(0.45, 0.45, 0.55),
+    });
+    sigPage.drawText(winAnsiSafe(`Signed electronically by ${safeName}`), {
+      x: 68,
+      y: 608,
+      size: 8.5,
+      font: regularFont,
+      color: rgb(0.3, 0.3, 0.38),
+    });
+    sigPage.drawText(dateOnly, {
+      x: 370,
+      y: 632,
+      size: 11,
+      font: regularFont,
+      color: rgb(0.08, 0.08, 0.14),
+    });
+    sigPage.drawText(winAnsiSafe(`${timestamp} (America/Toronto)`), {
+      x: 370,
+      y: 608,
+      size: 8,
+      font: regularFont,
+      color: rgb(0.35, 0.35, 0.42),
+    });
+  }
+
   return saveCompatPdf(pdfDoc);
 }
 

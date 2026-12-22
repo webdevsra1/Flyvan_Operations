@@ -27,12 +27,21 @@ export async function ensureSchema(db: D1Database): Promise<void> {
       await db.batch(statements.map((stmt) => db.prepare(stmt)));
     }
 
-    // Idempotently keep existing databases aligned with fleet.active and lookup indexes
-    const fleetCols = await db.prepare('PRAGMA table_info(fleet)').all<{ name: string }>();
-    const hasActive = fleetCols.results.some((col) => col.name === 'active');
+    // Idempotently keep existing databases aligned with fleet.active, drivers.contracts_emailed_at, and lookup indexes
+    const [fleetCols, driverCols] = await db.batch([
+      db.prepare('PRAGMA table_info(fleet)'),
+      db.prepare('PRAGMA table_info(drivers)'),
+    ]);
+    const hasActive = (fleetCols.results as { name: string }[]).some((col) => col.name === 'active');
+    const hasContractsEmailed = (driverCols.results as { name: string }[]).some(
+      (col) => col.name === 'contracts_emailed_at',
+    );
     const upgrades: D1PreparedStatement[] = [];
     if (!hasActive) {
       upgrades.push(db.prepare('ALTER TABLE fleet ADD COLUMN active INTEGER NOT NULL DEFAULT 1'));
+    }
+    if (!hasContractsEmailed) {
+      upgrades.push(db.prepare('ALTER TABLE drivers ADD COLUMN contracts_emailed_at TEXT'));
     }
     upgrades.push(db.prepare('CREATE INDEX IF NOT EXISTS idx_routes_day_driver ON routes(day, driver_id)'));
     upgrades.push(db.prepare('CREATE INDEX IF NOT EXISTS idx_availability_day_driver ON availability(day, driver_id)'));

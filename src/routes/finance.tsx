@@ -24,6 +24,7 @@ import { sealToR2, sha256Hex, unsealFromR2 } from '../lib/crypto';
 import { csvEscapeCell, readValidatedPdf } from '../lib/validation';
 import { getClientIp, type AppVariables } from '../services/auth';
 import { recordAudit } from '../services/audit';
+import { sendInvoicePdfEmail } from '../services/email';
 import {
   assignedVanDays,
   commissionForStation,
@@ -304,11 +305,12 @@ financeRoutes.get('/invoices', async (c) => {
   const week = weekStart(requestedWeek);
 
   const drivers = (
-    await c.env.DB.prepare('SELECT id, name, driver_code, station FROM drivers ORDER BY station, name').all<{
+    await c.env.DB.prepare('SELECT id, name, driver_code, station, email FROM drivers ORDER BY station, name').all<{
       id: number;
       name: string;
       driver_code: string;
       station: Station;
+      email: string;
     }>()
   ).results;
 
@@ -437,10 +439,20 @@ financeRoutes.get('/invoices', async (c) => {
                   <SecondaryButton label="View Flyvan Invoice" href={`/invoices/${existing.id}`} />
                   <a
                     href={`/invoices/${existing.id}.pdf`}
-                    class="inline-flex items-center rounded-lg bg-brand-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-brand-700"
+                    class="inline-flex h-10 items-center rounded-lg bg-brand-600 px-3.5 text-xs font-semibold text-white hover:bg-brand-700"
                   >
                     Download Flyvan PDF
                   </a>
+                  {selectedDriver.email && (
+                    <form method="post" action={`/invoices/${existing.id}/email`}>
+                      <button
+                        type="submit"
+                        class="inline-flex h-10 items-center rounded-lg border border-brand-200 bg-brand-50 px-3.5 text-xs font-semibold text-brand-700 hover:bg-brand-100 cursor-pointer"
+                      >
+                        Email PDF
+                      </button>
+                    </form>
+                  )}
                 </>
               )}
             </div>
@@ -850,6 +862,71 @@ financeRoutes.post('/invoices', async (c) => {
   });
 
   return c.redirect(`/invoices?week=${week}&driver=${driverId}&success=${encodeURIComponent('Weekly calculation saved.')}`);
+});
+
+financeRoutes.post('/invoices/:id/email', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+  if (!user.isAdmin) return c.text('Admin access required.', 403);
+
+  const id = Number(c.req.param('id'));
+  const row = await c.env.DB.prepare(
+    `SELECT ic.*, d.name, d.driver_code, d.address, d.email
+     FROM invoice_checks ic
+     JOIN drivers d ON d.id = ic.driver_id
+     WHERE ic.id = ? AND ic.checked = 1`,
+  )
+    .bind(id)
+    .first<InvoiceRow & { email: string }>();
+
+  if (!row) {
+    return c.redirect('/invoices?error=' + encodeURIComponent('Only Ready-to-pay invoices can be emailed.'));
+  }
+
+  let pdfBytes: Uint8Array | null = null;
+  if (row.generated_pdf_r2_key) {
+    pdfBytes = await unsealFromR2(c.env.FILES, row.generated_pdf_r2_key, `invoice-generated/${row.id}`, c.env.DATA_KEY);
+  }
+  if (!pdfBytes) {
+    pdfBytes = await generateFlyvanInvoicePdf(row, c.env.BILL_TO_ADDRESS ?? '');
+  }
+
+  const m = invoiceMath(row);
+  const weekEnd = offsetDay(row.week_start, 6);
+  const result = await sendInvoicePdfEmail({
+    env: c.env,
+    to: row.email,
+    driverName: row.name,
+    weekStart: row.week_start,
+    weekEnd,
+    netPay: formatMoney(m.payable),
+    attachment: {
+      filename: `Flyvan-Invoice-${row.week_start}-${row.driver_code || row.driver_id}.pdf`,
+      bytes: pdfBytes,
+    },
+  });
+
+  await recordAudit({
+    db: c.env.DB,
+    actorUserId: user.id,
+    actorUsername: user.username,
+    action: result.sent ? 'invoice_emailed' : 'invoice_email_skipped',
+    targetType: 'invoice_check',
+    targetId: id,
+    station: row.station,
+    details: { to: row.email, reason: result.reason ?? null },
+    ip: getClientIp(c),
+    dataKey: c.env.DATA_KEY,
+  });
+
+  if (result.sent) {
+    return c.redirect(
+      `/invoices?week=${row.week_start}&driver=${row.driver_id}&success=${encodeURIComponent(`Emailed statement PDF to ${row.email}.`)}`,
+    );
+  }
+  return c.redirect(
+    `/invoices?week=${row.week_start}&driver=${row.driver_id}&error=${encodeURIComponent(result.reason || 'Could not email invoice.')}`,
+  );
 });
 
 financeRoutes.get('/invoices/:id/source.pdf', async (c) => {

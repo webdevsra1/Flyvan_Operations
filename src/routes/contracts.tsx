@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { formatTorontoTimestamp, type Station } from '../lib/constants';
+import { formatTorontoTimestamp } from '../lib/constants';
 import { sealToR2, sha256Hex, unsealFromR2 } from '../lib/crypto';
 import { readValidatedPdf } from '../lib/validation';
 import { getClientIp, type AppVariables } from '../services/auth';
@@ -17,6 +17,83 @@ interface ContractDocRow {
   r2_key: string;
   uploaded_at: string;
   active: number;
+  sig_count: number;
+  invite_count: number;
+}
+
+function ContractCard({ d }: { d: ContractDocRow }) {
+  const refCount = Number(d.sig_count ?? 0) + Number(d.invite_count ?? 0);
+  const canDelete = refCount === 0;
+
+  return (
+    <div class="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+      <div>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <strong class="text-sm font-bold text-slate-900">{d.title}</strong>
+          <div class="flex items-center gap-1.5">
+            <Badge
+              text={d.kind === 'rental' ? 'Vehicle rental' : 'Driver contract'}
+              tone={d.kind === 'rental' ? 'blue' : 'purple'}
+            />
+            <Badge text={d.active ? 'Active' : 'Archived'} tone={d.active ? 'green' : 'slate'} />
+          </div>
+        </div>
+        <p class="mt-2 font-mono text-xs text-slate-500">
+          SHA-256: {d.sha256.slice(0, 16)}… · Uploaded {formatTorontoTimestamp(d.uploaded_at)}
+        </p>
+        {!canDelete && (
+          <p class="mt-1 text-xs text-slate-500">
+            Linked to {Number(d.sig_count ?? 0)} signed record{Number(d.sig_count ?? 0) === 1 ? '' : 's'} /{' '}
+            {Number(d.invite_count ?? 0)} invite{Number(d.invite_count ?? 0) === 1 ? '' : 's'} (cannot permanently delete).
+          </p>
+        )}
+      </div>
+
+      <div class="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3">
+        <a
+          href={`/contracts/${d.id}/pdf`}
+          class="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+        >
+          Download Original PDF
+        </a>
+        {d.active === 1 ? (
+          <form method="post" action={`/contracts/${d.id}/archive`}>
+            <button
+              type="submit"
+              class="inline-flex h-8 items-center rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
+            >
+              Archive Version
+            </button>
+          </form>
+        ) : (
+          <form method="post" action={`/contracts/${d.id}/restore`}>
+            <button
+              type="submit"
+              class="inline-flex h-8 items-center rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+            >
+              Restore
+            </button>
+          </form>
+        )}
+        {canDelete && (
+          <form
+            method="post"
+            action={`/contracts/${d.id}/delete`}
+            data-confirm-title={`Delete "${d.title}"?`}
+            data-confirm-body={`Are you sure you want to permanently delete "${d.title}"? This removes the document record and its PDF file from storage.`}
+            data-confirm-label="Yes, Delete Contract"
+          >
+            <button
+              type="submit"
+              class="inline-flex h-8 items-center rounded-lg border border-rose-300 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+            >
+              Delete
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
 }
 
 contractRoutes.get('/contracts', async (c) => {
@@ -26,9 +103,16 @@ contractRoutes.get('/contracts', async (c) => {
 
   const docs = (
     await c.env.DB.prepare(
-      'SELECT id, title, kind, sha256, r2_key, uploaded_at, active FROM contract_documents ORDER BY id DESC',
+      `SELECT cd.id, cd.title, cd.kind, cd.sha256, cd.r2_key, cd.uploaded_at, cd.active,
+              (SELECT COUNT(*) FROM contract_signatures cs WHERE cs.document_id = cd.id) AS sig_count,
+              (SELECT COUNT(*) FROM invite_contracts ic WHERE ic.document_id = cd.id) AS invite_count
+       FROM contract_documents cd
+       ORDER BY cd.id DESC`,
     ).all<ContractDocRow>()
   ).results;
+
+  const activeDocs = docs.filter((d) => d.active === 1);
+  const archivedDocs = docs.filter((d) => d.active === 0);
 
   const error = c.req.query('error');
   const success = c.req.query('success');
@@ -36,7 +120,7 @@ contractRoutes.get('/contracts', async (c) => {
   return c.html(
     <Layout
       title="Contract Documents"
-      subtitle="Upload immutable PDF templates for driver onboarding and vehicle rentals."
+      subtitle="Upload approved PDF templates for driver onboarding and vehicle rentals."
       user={user}
       activePath="/contracts"
       pendingCount={c.get('pendingCount')}
@@ -47,7 +131,7 @@ contractRoutes.get('/contracts', async (c) => {
 
       <Card
         title="Upload Approved PDF Contract"
-        subtitle="Driver contracts can be selected per invite. The active Vehicle Rental Agreement is attached automatically and shown only when a driver chooses a Flyvan van. Uploading a new rental version archives the previous active rental version for new links."
+        subtitle="Uploading a new Vehicle Rental Agreement or a Driver Contract with the same title automatically archives the older active version so only the latest version is offered on new onboarding links."
       >
         <form method="post" action="/contracts" enctype="multipart/form-data" class="grid items-start gap-4 md:grid-cols-2 lg:grid-cols-3">
           <Field label="Contract Title" required>
@@ -68,52 +152,32 @@ contractRoutes.get('/contracts', async (c) => {
         </form>
       </Card>
 
-      <Card title={`Document Versions (${docs.length})`}>
-        {docs.length === 0 ? (
-          <p class="text-sm text-slate-500">No contracts uploaded yet.</p>
+      <Card title={`Active Contracts (${activeDocs.length})`}>
+        {activeDocs.length === 0 ? (
+          <p class="text-sm text-slate-500">No active contracts uploaded yet.</p>
         ) : (
           <div class="grid gap-3 md:grid-cols-2">
-            {docs.map((d) => (
-              <div class="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/50 p-4">
-                <div>
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <strong class="text-sm font-bold text-slate-900">{d.title}</strong>
-                    <div class="flex items-center gap-1.5">
-                      <Badge
-                        text={d.kind === 'rental' ? 'Vehicle rental' : 'Driver contract'}
-                        tone={d.kind === 'rental' ? 'blue' : 'purple'}
-                      />
-                      <Badge text={d.active ? 'Active' : 'Archived'} tone={d.active ? 'green' : 'slate'} />
-                    </div>
-                  </div>
-                  <p class="mt-2 font-mono text-xs text-slate-500">
-                    SHA-256: {d.sha256.slice(0, 16)}… · Uploaded {formatTorontoTimestamp(d.uploaded_at)}
-                  </p>
-                </div>
-
-                <div class="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3">
-                  <a
-                    href={`/contracts/${d.id}/pdf`}
-                    class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    Download Original PDF
-                  </a>
-                  {d.active === 1 && (
-                    <form method="post" action={`/contracts/${d.id}/archive`}>
-                      <button
-                        type="submit"
-                        class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
-                      >
-                        Archive Version
-                      </button>
-                    </form>
-                  )}
-                </div>
-              </div>
+            {activeDocs.map((d) => (
+              <ContractCard d={d} />
             ))}
           </div>
         )}
       </Card>
+
+      {archivedDocs.length > 0 && (
+        <details class="group rounded-2xl border border-slate-200/90 bg-white shadow-xs">
+          <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-5 py-4 text-sm font-bold text-slate-900 hover:bg-slate-50/70">
+            <span>Archived Versions ({archivedDocs.length})</span>
+            <span class="text-xs font-semibold text-brand-700 group-open:hidden">Show ▾</span>
+            <span class="hidden text-xs font-semibold text-slate-500 group-open:inline">Hide ▴</span>
+          </summary>
+          <div class="grid gap-3 border-t border-slate-200 p-5 md:grid-cols-2">
+            {archivedDocs.map((d) => (
+              <ContractCard d={d} />
+            ))}
+          </div>
+        </details>
+      )}
     </Layout>,
   );
 });
@@ -145,8 +209,17 @@ contractRoutes.post('/contracts', async (c) => {
   }
 
   const now = new Date().toISOString();
+  let archivedCount = 0;
   if (kind === 'rental') {
-    await c.env.DB.prepare("UPDATE contract_documents SET active = 0 WHERE kind = 'rental' AND active = 1").run();
+    const res = await c.env.DB.prepare("UPDATE contract_documents SET active = 0 WHERE kind = 'rental' AND active = 1").run();
+    archivedCount = Number(res.meta.changes ?? 0);
+  } else {
+    const res = await c.env.DB.prepare(
+      "UPDATE contract_documents SET active = 0 WHERE kind = 'general' AND active = 1 AND LOWER(TRIM(title)) = LOWER(TRIM(?))",
+    )
+      .bind(title)
+      .run();
+    archivedCount = Number(res.meta.changes ?? 0);
   }
 
   const tempKey = `contracts/pending-${digest}.pdf`;
@@ -183,7 +256,10 @@ contractRoutes.post('/contracts', async (c) => {
     dataKey: c.env.DATA_KEY,
   });
 
-  return c.redirect('/contracts?success=' + encodeURIComponent(`Uploaded "${title}".`));
+  const msg = archivedCount > 0
+    ? `Uploaded "${title}" and archived ${archivedCount} previous active version${archivedCount === 1 ? '' : 's'}.`
+    : `Uploaded "${title}".`;
+  return c.redirect('/contracts?success=' + encodeURIComponent(msg));
 });
 
 contractRoutes.get('/contracts/:id/pdf', async (c) => {
@@ -229,4 +305,91 @@ contractRoutes.post('/contracts/:id/archive', async (c) => {
   });
 
   return c.redirect('/contracts?success=' + encodeURIComponent('Contract version archived.'));
+});
+
+contractRoutes.post('/contracts/:id/restore', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+  if (!user.isAdmin) return c.text('Admin access required.', 403);
+
+  const id = Number(c.req.param('id'));
+  const doc = await c.env.DB.prepare('SELECT id, title, kind FROM contract_documents WHERE id = ?')
+    .bind(id)
+    .first<{ id: number; title: string; kind: 'general' | 'rental' }>();
+  if (!doc) return c.redirect('/contracts?error=' + encodeURIComponent('Contract not found.'));
+
+  const statements: D1PreparedStatement[] = [];
+  if (doc.kind === 'rental') {
+    statements.push(c.env.DB.prepare("UPDATE contract_documents SET active = 0 WHERE kind = 'rental' AND active = 1"));
+  } else {
+    statements.push(
+      c.env.DB.prepare(
+        "UPDATE contract_documents SET active = 0 WHERE kind = 'general' AND active = 1 AND LOWER(TRIM(title)) = LOWER(TRIM(?))",
+      ).bind(doc.title),
+    );
+  }
+  statements.push(c.env.DB.prepare('UPDATE contract_documents SET active = 1 WHERE id = ?').bind(id));
+  await c.env.DB.batch(statements);
+
+  await recordAudit({
+    db: c.env.DB,
+    actorUserId: user.id,
+    actorUsername: user.username,
+    action: 'contract_restored',
+    targetType: 'contract_document',
+    targetId: id,
+    details: { title: doc.title, kind: doc.kind },
+    ip: getClientIp(c),
+    dataKey: c.env.DATA_KEY,
+  });
+
+  return c.redirect('/contracts?success=' + encodeURIComponent(`Restored "${doc.title}".`));
+});
+
+contractRoutes.post('/contracts/:id/delete', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+  if (!user.isAdmin) return c.text('Admin access required.', 403);
+
+  const id = Number(c.req.param('id'));
+  const doc = await c.env.DB.prepare(
+    `SELECT cd.id, cd.title, cd.r2_key, cd.active,
+            (SELECT COUNT(*) FROM contract_signatures cs WHERE cs.document_id = cd.id) AS sig_count,
+            (SELECT COUNT(*) FROM invite_contracts ic WHERE ic.document_id = cd.id) AS invite_count
+     FROM contract_documents cd
+     WHERE cd.id = ?`,
+  )
+    .bind(id)
+    .first<{ id: number; title: string; r2_key: string; active: number; sig_count: number; invite_count: number }>();
+
+  if (!doc) return c.redirect('/contracts?error=' + encodeURIComponent('Contract not found.'));
+
+  if (Number(doc.sig_count ?? 0) > 0 || Number(doc.invite_count ?? 0) > 0) {
+    if (doc.active === 1) {
+      await c.env.DB.prepare('UPDATE contract_documents SET active = 0 WHERE id = ?').bind(id).run();
+    }
+    return c.redirect(
+      '/contracts?error=' +
+        encodeURIComponent(
+          `"${doc.title}" is linked to existing driver invites or signed records and cannot be permanently deleted. It has been archived so it will not appear on new onboarding links.`,
+        ),
+    );
+  }
+
+  await c.env.DB.prepare('DELETE FROM contract_documents WHERE id = ?').bind(id).run();
+  await c.env.FILES.delete(doc.r2_key).catch(() => {});
+
+  await recordAudit({
+    db: c.env.DB,
+    actorUserId: user.id,
+    actorUsername: user.username,
+    action: 'contract_deleted',
+    targetType: 'contract_document',
+    targetId: id,
+    details: { title: doc.title },
+    ip: getClientIp(c),
+    dataKey: c.env.DATA_KEY,
+  });
+
+  return c.redirect('/contracts?success=' + encodeURIComponent(`Deleted "${doc.title}".`));
 });

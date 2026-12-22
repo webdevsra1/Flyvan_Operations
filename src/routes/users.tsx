@@ -174,7 +174,13 @@ userRoutes.get('/users', async (c) => {
                   </form>
 
                   {u.id !== actor.id && (
-                    <form method="post" action={`/users/${u.id}/delete`}>
+                    <form
+                      method="post"
+                      action={`/users/${u.id}/delete`}
+                      data-confirm-title={`Remove @${u.username}?`}
+                      data-confirm-body={`Are you sure you want to permanently remove "${u.full_name}" (@${u.username})? Their active sessions will be revoked immediately.`}
+                      data-confirm-label="Yes, Remove User"
+                    >
                       <button
                         type="submit"
                         class="inline-flex h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-rose-300 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"

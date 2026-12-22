@@ -429,6 +429,34 @@ export function Layout({
           </dialog>
         )}
 
+        {user && (
+          <dialog
+            id="confirm-delete-dialog"
+            class="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl border border-rose-300 bg-white p-6 shadow-2xl backdrop:bg-slate-950/60"
+          >
+            <h2 id="confirm-delete-title" class="text-lg font-bold text-slate-900">
+              Confirm Deletion
+            </h2>
+            <p id="confirm-delete-body" class="mt-2 text-sm text-slate-600" />
+            <div class="mt-5 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                id="confirm-delete-cancel"
+                class="inline-flex h-10 items-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                id="confirm-delete-submit"
+                class="inline-flex h-10 items-center rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white hover:bg-rose-700 cursor-pointer"
+              >
+                Yes, Delete Permanently
+              </button>
+            </div>
+          </dialog>
+        )}
+
         <script src="/app.js" defer></script>
       </body>
     </html>
