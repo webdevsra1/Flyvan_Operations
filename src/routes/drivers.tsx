@@ -13,7 +13,7 @@ import { emailSchema } from '../lib/validation';
 import { checkRateLimit, getClientIp, stationAllowed, verifyUserPassword, type AppVariables, type AuthUser } from '../services/auth';
 import { recordAudit } from '../services/audit';
 import { sendOnboardingInviteEmail, sendSignedContractsEmail } from '../services/email';
-import { rewritePdfClassicXref } from '../services/pdf';
+import { extractAllPagesLayoutText, rewritePdfClassicXref } from '../services/pdf';
 import { Layout } from '../views/layout';
 import { Alert, Badge, Card, DataTable, Field, PrimaryButton, SecondaryButton } from '../views/ui';
 
@@ -2136,17 +2136,26 @@ driverRoutes.get('/drivers/:id/contracts/:sigId/pdf', async (c) => {
     rawStr.includes('/Type /XRef') ||
     !rawStr.endsWith('%%EOF\n');
   const outBytes = needsCompat ? await rewritePdfClassicXref(bytes) : bytes;
+  if (!outBytes || outBytes.byteLength === 0) {
+    return c.text('Signed PDF data is empty.', 500);
+  }
 
   const downloadName = `Flyvan - ${cleanSigner} - Signed Contract - ${s.id}.pdf`;
   const encoded = encodeURIComponent(downloadName).replace(/['()*]/g, (ch) =>
     `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
   );
 
-  return new Response(outBytes, {
+  // Use a simple inline filename for Safari PDFKit compatibility; include UTF-8 filename* on attachments.
+  const disposition = isPreview
+    ? `inline; filename="Flyvan-Signed-Contract-${s.id}.pdf"`
+    : `attachment; filename="Flyvan-Signed-Contract-${s.id}.pdf"; filename*=UTF-8''${encoded}`;
+
+  return new Response(new Uint8Array(outBytes), {
     headers: {
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `${isPreview ? 'inline' : 'attachment'}; filename="Flyvan-Signed-Contract-${s.id}.pdf"; filename*=UTF-8''${encoded}`,
+      'Content-Disposition': disposition,
       'Content-Length': String(outBytes.byteLength),
+      'Accept-Ranges': 'none',
       ...(isPreview ? { 'Cache-Control': 'private, must-revalidate', 'Content-Security-Policy': "frame-ancestors 'none'" } : {}),
     },
   });
@@ -2171,6 +2180,64 @@ driverRoutes.get('/drivers/:id/contracts/:sigId', async (c) => {
 
   if (!s || !stationAllowed(user, s.station)) return c.text('Signing record unavailable.', 404);
 
+  let pdfStatus: {
+    ok: boolean;
+    sizeKb: string;
+    pageCount: number | null;
+    header: string;
+    hasObjStm: boolean;
+    hasEofNewline: boolean;
+    note?: string;
+    pages: string[];
+  } = {
+    ok: false,
+    sizeKb: '0 KB',
+    pageCount: null,
+    header: 'missing',
+    hasObjStm: false,
+    hasEofNewline: false,
+    note: 'PDF file could not be loaded from storage.',
+    pages: [],
+  };
+
+  try {
+    const bytes = await unsealFromR2(
+      c.env.FILES,
+      s.personalized_r2_key,
+      `invite-contract/${s.invite_token_hash}/${s.document_id}`,
+      c.env.DATA_KEY,
+    );
+    if (bytes) {
+      const digest = await sha256Hex(bytes);
+      const rawStr = Buffer.from(bytes).toString('latin1');
+      const header = rawStr.slice(0, 8).replace(/[^\x20-\x7e]/g, '');
+      const hasObjStm = rawStr.includes('/Type /ObjStm') || rawStr.includes('/Type /XRef');
+      const hasEofNewline = rawStr.endsWith('%%EOF\n');
+      let pages: string[] = [];
+      let parseErr: string | undefined;
+      try {
+        pages = await extractAllPagesLayoutText(bytes);
+      } catch (err) {
+        parseErr = err instanceof Error ? err.message : 'PDF text extraction failed.';
+      }
+      pdfStatus = {
+        ok: digest === s.document_sha256 && bytes.byteLength > 0,
+        sizeKb: `${(bytes.byteLength / 1024).toFixed(1)} KB`,
+        pageCount: pages.length > 0 ? pages.length : null,
+        header: header || 'invalid',
+        hasObjStm,
+        hasEofNewline,
+        note:
+          digest !== s.document_sha256
+            ? 'Integrity mismatch: stored bytes do not match recorded SHA-256.'
+            : parseErr,
+        pages,
+      };
+    }
+  } catch (err) {
+    pdfStatus.note = err instanceof Error ? err.message : 'Failed to inspect stored PDF.';
+  }
+
   return c.html(
     <Layout
       title="Contract Signing Record"
@@ -2189,6 +2256,25 @@ driverRoutes.get('/drivers/:id/contracts/:sigId', async (c) => {
             <dt class="text-xs font-semibold uppercase text-slate-500">Signed At</dt>
             <dd class="mt-0.5 text-slate-900">{formatTorontoTimestamp(s.signed_at)}</dd>
           </div>
+          <div>
+            <dt class="text-xs font-semibold uppercase text-slate-500">Stored PDF File</dt>
+            <dd class="mt-0.5 text-slate-900">
+              {pdfStatus.sizeKb}
+              {pdfStatus.pageCount !== null ? ` · ${pdfStatus.pageCount} page${pdfStatus.pageCount === 1 ? '' : 's'}` : ''}
+              {` · ${pdfStatus.header}`}
+              {pdfStatus.hasObjStm ? ' · object streams (auto-rewritten on serve)' : ''}
+              {!pdfStatus.hasEofNewline && pdfStatus.ok ? ' · EOF newline added on serve' : ''}
+            </dd>
+          </div>
+          <div>
+            <dt class="text-xs font-semibold uppercase text-slate-500">Integrity Check</dt>
+            <dd class="mt-0.5">
+              <Badge
+                text={pdfStatus.ok ? 'SHA-256 Verified' : 'Check Failed'}
+                tone={pdfStatus.ok ? 'green' : 'red'}
+              />
+            </dd>
+          </div>
           <div class="sm:col-span-2">
             <dt class="text-xs font-semibold uppercase text-slate-500">Personalized PDF SHA-256</dt>
             <dd class="mt-0.5 break-all font-mono text-xs text-slate-700">{s.document_sha256}</dd>
@@ -2198,6 +2284,12 @@ driverRoutes.get('/drivers/:id/contracts/:sigId', async (c) => {
             <dd class="mt-0.5 rounded-lg bg-slate-50 p-3 text-xs text-slate-700">{s.consent_text}</dd>
           </div>
         </dl>
+
+        {pdfStatus.note && (
+          <div class="mt-4">
+            <Alert tone="warning" message={pdfStatus.note} />
+          </div>
+        )}
 
         <div class="mt-5 flex flex-wrap items-center gap-3">
           <a
@@ -2216,6 +2308,26 @@ driverRoutes.get('/drivers/:id/contracts/:sigId', async (c) => {
           </a>
           <SecondaryButton label="Back to Driver" href={`/drivers#driver-${driverId}`} />
         </div>
+
+        {pdfStatus.pages.some((t) => t.trim()) && (
+          <details class="mt-5 rounded-xl border border-slate-200 bg-slate-50/70" open>
+            <summary class="cursor-pointer px-4 py-3 text-xs font-semibold text-brand-700 hover:bg-slate-100/70">
+              Signed Contract Text Preview (verify content &amp; signature stamp)
+            </summary>
+            <div class="max-h-96 space-y-3 overflow-y-auto border-t border-slate-200 bg-white p-4">
+              {pdfStatus.pages.map((txt, idx) => (
+                <div>
+                  {pdfStatus.pages.length > 1 && (
+                    <div class="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      Page {idx + 1} of {pdfStatus.pages.length}
+                    </div>
+                  )}
+                  <pre class="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-slate-800">{txt}</pre>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
       </Card>
     </Layout>,
   );

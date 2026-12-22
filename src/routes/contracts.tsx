@@ -274,13 +274,14 @@ contractRoutes.get('/contracts/:id/pdf', async (c) => {
   if (!doc) return c.text('Document unavailable.', 404);
 
   const bytes = await unsealFromR2(c.env.FILES, doc.r2_key, `contract/${doc.id}`, c.env.DATA_KEY);
-  if (!bytes) return c.text('Stored file unavailable.', 404);
+  if (!bytes || bytes.byteLength === 0) return c.text('Stored file unavailable.', 404);
 
-  return new Response(bytes, {
+  return new Response(new Uint8Array(bytes), {
     headers: {
       'Content-Type': 'application/pdf',
       'Content-Disposition': `attachment; filename="flyvan-contract-${doc.id}.pdf"`,
       'Content-Length': String(bytes.byteLength),
+      'Accept-Ranges': 'none',
     },
   });
 });

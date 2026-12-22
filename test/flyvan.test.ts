@@ -230,9 +230,13 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     });
     expect(identityPost.status).toBe(302);
 
-    // Onboarding page includes inline readable preview + Read Agreement link (works in WhatsApp/iOS without PDF plugin)
+    // Onboarding page includes inline readable preview + in-page modal Read Agreement link (never navigates away and loses form/photos)
     const onboardPageHtml = await (await driverClient.request(invitePath)).text();
     expect(onboardPageHtml).toContain(`${invitePath}/contracts/1/read`);
+    expect(onboardPageHtml).toContain('data-read-contract-modal="1"');
+    expect(onboardPageHtml).toContain('target="_blank"');
+    expect(onboardPageHtml).toContain('id="contract-reader-dialog"');
+    expect(onboardPageHtml).toContain('id="contract-reader-data-1"');
     expect(onboardPageHtml).toContain('Preview agreement text here');
     expect(onboardPageHtml).toContain('2027 Driver Services Agreement');
 
@@ -369,12 +373,16 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
 
     const signedPreviewRes = await admin.request('/drivers/1/contracts/1/pdf?preview=1');
     expect(signedPreviewRes.status).toBe(200);
-    expect(signedPreviewRes.headers.get('content-disposition')).toContain('inline;');
+    expect(signedPreviewRes.headers.get('content-disposition')).toBe('inline; filename="Flyvan-Signed-Contract-1.pdf"');
+    expect(signedPreviewRes.headers.get('accept-ranges')).toBe('none');
     expect(signedPreviewRes.headers.get('content-security-policy') ?? '').not.toContain("default-src 'none'");
 
-    // Signing record shows a single download button (no duplicate Acrobat-compatible button)
+    // Signing record shows a single download button (no duplicate Acrobat-compatible button) plus PDF diagnostics & text preview
     const signingRecordHtml = await (await admin.request('/drivers/1/contracts/1')).text();
     expect(signingRecordHtml).not.toContain('Download Acrobat-Compatible Copy');
+    expect(signingRecordHtml).toContain('SHA-256 Verified');
+    expect(signingRecordHtml).toContain('KB');
+    expect(signingRecordHtml).toContain('Electronically signed by Alex Sample');
 
     // Resend email button appears once driver has email + signed documents
     const driversWithEmailBtn = await (await admin.request('/drivers')).text();

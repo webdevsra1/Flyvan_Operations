@@ -622,6 +622,36 @@
     syncRoleUi();
   }
 
+  // In-page agreement reader modal on /onboard/:token so reading never loses typed fields or attached photos
+  const readerDialog = document.getElementById('contract-reader-dialog');
+  const readerTitle = document.getElementById('contract-reader-title');
+  const readerBody = document.getElementById('contract-reader-body');
+  const readerPdf = document.getElementById('contract-reader-pdf');
+  const readerDownload = document.getElementById('contract-reader-download');
+  const closeReader = () => readerDialog?.close();
+  if (readerDialog && typeof readerDialog.showModal === 'function') {
+    for (const link of document.querySelectorAll('[data-read-contract-modal]')) {
+      link.addEventListener('click', (e) => {
+        const docId = link.getAttribute('data-read-contract-modal');
+        const tpl = docId ? document.getElementById(`contract-reader-data-${docId}`) : null;
+        if (!tpl || !readerBody) return;
+        e.preventDefault();
+        if (readerTitle) readerTitle.textContent = link.getAttribute('data-contract-title') || 'Agreement';
+        if (readerPdf) readerPdf.setAttribute('href', link.getAttribute('data-contract-pdf') || '#');
+        if (readerDownload) readerDownload.setAttribute('href', link.getAttribute('data-contract-download') || '#');
+        readerBody.innerHTML = '';
+        readerBody.appendChild(tpl.content.cloneNode(true));
+        readerBody.scrollTop = 0;
+        readerDialog.showModal();
+      });
+    }
+    document.getElementById('contract-reader-close')?.addEventListener('click', closeReader);
+    document.getElementById('contract-reader-close-top')?.addEventListener('click', closeReader);
+    readerDialog.addEventListener('click', (e) => {
+      if (e.target === readerDialog) closeReader();
+    });
+  }
+
   // Dispatch split toggle (only show split fields when kind === 'Split')
   const eventKind = document.getElementById('dispatch-event-kind');
   const splitFields = document.getElementById('dispatch-split-fields');

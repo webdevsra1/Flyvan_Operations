@@ -134,11 +134,12 @@ onboardingRoutes.get('/onboard/:token/contracts/:docId', async (c) => {
     !rawStr.endsWith('%%EOF\n');
   const outBytes = needsCompat ? await rewritePdfClassicXref(bytes) : bytes;
 
-  return new Response(outBytes, {
+  return new Response(new Uint8Array(outBytes), {
     headers: {
       'Content-Type': 'application/pdf',
       'Content-Disposition': `${isDownload ? 'attachment' : 'inline'}; filename="flyvan-contract-${docId}.pdf"`,
       'Content-Length': String(outBytes.byteLength),
+      'Accept-Ranges': 'none',
       'Cache-Control': 'private, must-revalidate',
       'Content-Security-Policy': "frame-ancestors 'none'",
       'X-Content-Type-Options': 'nosniff',
@@ -615,6 +616,12 @@ function renderOnboardingForm(
                         <div class="flex flex-wrap items-center gap-2">
                           <a
                             href={`/onboard/${rawToken}/contracts/${d.id}/read`}
+                            target="_blank"
+                            rel="noopener"
+                            data-read-contract-modal={String(d.id)}
+                            data-contract-title={d.title}
+                            data-contract-pdf={`/onboard/${rawToken}/contracts/${d.id}`}
+                            data-contract-download={`/onboard/${rawToken}/contracts/${d.id}?download=1`}
                             class="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
                           >
                             Read Agreement
@@ -635,6 +642,26 @@ function renderOnboardingForm(
                           </a>
                         </div>
                       </div>
+                      <template id={`contract-reader-data-${d.id}`}>
+                        {previewPages.some((t) => t.trim()) ? (
+                          <div class="space-y-4">
+                            {previewPages.map((txt, idx) => (
+                              <div class="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+                                {previewPages.length > 1 && (
+                                  <div class="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                    Page {idx + 1} of {previewPages.length}
+                                  </div>
+                                )}
+                                <pre class="whitespace-pre-wrap break-words font-sans text-xs sm:text-sm leading-relaxed text-slate-800">{txt}</pre>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div class="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+                            This PDF appears to be scanned as an image rather than selectable text. Use Open PDF or Download PDF above to view it on your device.
+                          </div>
+                        )}
+                      </template>
                       {previewPages.some((t) => t.trim()) && (
                         <details class="mt-3 rounded-lg border border-slate-200 bg-white">
                           <summary class="cursor-pointer px-3 py-2 text-xs font-semibold text-brand-700 hover:bg-slate-50">
@@ -683,6 +710,12 @@ function renderOnboardingForm(
                             <div class="flex flex-wrap items-center gap-2">
                               <a
                                 href={`/onboard/${rawToken}/contracts/${d.id}/read`}
+                                target="_blank"
+                                rel="noopener"
+                                data-read-contract-modal={String(d.id)}
+                                data-contract-title={d.title}
+                                data-contract-pdf={`/onboard/${rawToken}/contracts/${d.id}`}
+                                data-contract-download={`/onboard/${rawToken}/contracts/${d.id}?download=1`}
                                 class="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
                               >
                                 Read Agreement
@@ -703,6 +736,26 @@ function renderOnboardingForm(
                               </a>
                             </div>
                           </div>
+                          <template id={`contract-reader-data-${d.id}`}>
+                            {previewPages.some((t) => t.trim()) ? (
+                              <div class="space-y-4">
+                                {previewPages.map((txt, idx) => (
+                                  <div class="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+                                    {previewPages.length > 1 && (
+                                      <div class="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                        Page {idx + 1} of {previewPages.length}
+                                      </div>
+                                    )}
+                                    <pre class="whitespace-pre-wrap break-words font-sans text-xs sm:text-sm leading-relaxed text-slate-800">{txt}</pre>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <div class="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+                                This PDF appears to be scanned as an image rather than selectable text. Use Open PDF or Download PDF above to view it on your device.
+                              </div>
+                            )}
+                          </template>
                           {previewPages.some((t) => t.trim()) && (
                             <details class="mt-3 rounded-lg border border-slate-200 bg-slate-50/50">
                               <summary class="cursor-pointer px-3 py-2 text-xs font-semibold text-brand-700 hover:bg-slate-100">
@@ -771,6 +824,62 @@ function renderOnboardingForm(
             <PrimaryButton label="Submit Onboarding Details" className="w-full sm:w-auto px-6 py-2.5" />
           </div>
         </form>
+
+        {hasContracts && (
+          <dialog
+            id="contract-reader-dialog"
+            class="m-auto w-[calc(100%-1.5rem)] max-w-3xl max-h-[88vh] rounded-2xl border border-slate-200 bg-white p-0 shadow-2xl backdrop:bg-slate-950/65"
+          >
+            <div class="flex max-h-[88vh] flex-col">
+              <div class="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
+                <div class="min-w-0">
+                  <h2 id="contract-reader-title" class="text-base font-bold text-slate-900">
+                    Agreement
+                  </h2>
+                  <p class="mt-0.5 text-xs text-slate-500">
+                    Closing this window keeps all your entered details and attached photos intact.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  id="contract-reader-close-top"
+                  aria-label="Close agreement reader"
+                  class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50/70 px-5 py-2.5">
+                <a
+                  id="contract-reader-pdf"
+                  href="#"
+                  target="_blank"
+                  rel="noopener"
+                  class="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Open Original PDF
+                </a>
+                <a
+                  id="contract-reader-download"
+                  href="#"
+                  class="inline-flex h-8 items-center rounded-lg border border-brand-200 bg-brand-50 px-3 text-xs font-semibold text-brand-700 hover:bg-brand-100"
+                >
+                  Download PDF
+                </a>
+              </div>
+              <div id="contract-reader-body" class="flex-1 overflow-y-auto px-5 py-4" />
+              <div class="flex justify-end border-t border-slate-200 bg-slate-50/70 px-5 py-3">
+                <button
+                  type="button"
+                  id="contract-reader-close"
+                  class="inline-flex h-10 items-center rounded-lg bg-brand-600 px-4 text-sm font-semibold text-white hover:bg-brand-700 cursor-pointer"
+                >
+                  Close &amp; Return to Form
+                </button>
+              </div>
+            </div>
+          </dialog>
+        )}
       </div>
     </Layout>
   );
@@ -899,8 +1008,10 @@ onboardingRoutes.post('/onboard/:token', async (c) => {
     reviewedIds,
   };
 
-  const fail = (msg: string, status: 400 | 410 = 400) =>
-    c.html(renderOnboardingForm(rawToken, invite, contracts, values, msg), status);
+  const fail = async (msg: string, status: 400 | 410 = 400) => {
+    const previews = status === 400 ? await loadContractPreviews(c.env, invite.token_hash, contracts) : new Map<number, string[]>();
+    return c.html(renderOnboardingForm(rawToken, invite, contracts, values, msg, previews), status);
+  };
 
   const postalResult = canadianPostalSchema.safeParse(values.postal);
   const provResult = provinceSchema.safeParse(values.province);
