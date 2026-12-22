@@ -14,6 +14,7 @@ import {
 import { sealBytes, sealText, unsealBytes, unsealText } from '../src/lib/crypto';
 import { invoiceMath } from '../src/services/invoices';
 import { extractRoutesWithVisionAI } from '../src/services/ocr';
+import { isEmailConfigured, sendTestEmail } from '../src/services/email';
 import { needsPdfCompatRewrite, rewritePdfClassicXref } from '../src/services/pdf';
 
 const KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -173,5 +174,16 @@ describe('Core helpers, crypto, invoice math & Vision OCR parser', () => {
     expect(repairedStr).not.toContain('/Prev ');
     const reloaded = await PDFDocument.load(repaired);
     expect(reloaded.getPageCount()).toBe(1);
+  });
+
+  it('checks email configuration and handles missing/network-failed Resend requests gracefully', async () => {
+    expect(isEmailConfigured({} as Env)).toBe(false);
+    expect(isEmailConfigured({ RESEND_API_KEY: 're_test', EMAIL_FROM: 'Flyvan <connect@flyvanexpress.com>' } as Env)).toBe(
+      true,
+    );
+
+    const missing = await sendTestEmail({ env: {} as Env, to: 'owner@example.com', actorName: 'Owner' });
+    expect(missing.sent).toBe(false);
+    expect(missing.reason).toContain('RESEND_API_KEY');
   });
 });

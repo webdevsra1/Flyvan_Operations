@@ -360,27 +360,27 @@ export async function stampSignatureOnContractPdf(
 
   if (isDriverAgreement) {
     const page = pages[0];
-    // Stamp italic driver name directly on the "Driver: ______" underline (y=136.9, x=88..286)
+    // Stamp italic driver name directly on the "Driver: ______" underline (y=136.95, x=85..295)
     let sigSize = 12.5;
-    while (italicFont.widthOfTextAtSize(safeName, sigSize) > 184 && sigSize > 7) {
+    while (italicFont.widthOfTextAtSize(safeName, sigSize) > 192 && sigSize > 7) {
       sigSize -= 0.5;
     }
     page.drawText(safeName, {
-      x: 96,
-      y: 139.5,
+      x: 92,
+      y: 139.0,
       size: sigSize,
       font: italicFont,
       color: rgb(0.08, 0.08, 0.25),
     });
 
-    // Stamp signing date on the "Date: ______" underline (x=315..450)
+    // Stamp signing date on the "Date: ______" underline (x=322..412)
     let dateSize = 9.5;
-    while (regularFont.widthOfTextAtSize(dateOnly, dateSize) > 95 && dateSize > 6.5) {
+    while (regularFont.widthOfTextAtSize(dateOnly, dateSize) > 90 && dateSize > 6.5) {
       dateSize -= 0.25;
     }
     page.drawText(dateOnly, {
-      x: 320,
-      y: 139.5,
+      x: 326,
+      y: 139.0,
       size: dateSize,
       font: regularFont,
       color: rgb(0.08, 0.08, 0.14),
@@ -562,20 +562,22 @@ export async function personalizeContractPdf(
       throw new Error('Unexpected Flyvan agreement page size.');
     }
 
+    const baseFontSize = isDriverAgreement ? 10 : 10.5;
+    // [value, clearX, textX, clearWidth, baselineY] — measured directly from template baselines & colon ends
     const fields: Array<[string, number, number, number, number]> = isDriverAgreement
       ? [
-          [winAnsiSafe(name), 144, 147, 170, 686],
-          [winAnsiSafe(code), 370, 374, 90, 686],
-          [winAnsiSafe(effectiveDate), 123, 126, 152, 668],
+          [winAnsiSafe(name), 144, 147, 170, 683.75],
+          [winAnsiSafe(code), 370, 373, 92, 683.75],
+          [winAnsiSafe(effectiveDate), 123, 126, 154, 666.45],
         ]
       : [
-          [winAnsiSafe(name), 139, 141, 139, 692],
-          [winAnsiSafe(code), 358, 360, 97, 692],
-          [winAnsiSafe(effectiveDate), 123, 125, 155, 677],
+          [winAnsiSafe(name), 137, 140, 140, 691.35],
+          [winAnsiSafe(code), 357, 360, 98, 691.35],
+          [winAnsiSafe(effectiveDate), 120, 123, 156, 676.3],
         ];
 
     for (const [value, clearX, x, boxWidth, y] of fields) {
-      let size = 10.5;
+      let size = baseFontSize;
       while (timesFont.widthOfTextAtSize(value, size) > boxWidth - 6 && size > 6) {
         size -= 0.25;
       }
@@ -584,9 +586,9 @@ export async function personalizeContractPdf(
       }
       firstPage.drawRectangle({
         x: clearX,
-        y: y - 5,
+        y: y - 3,
         width: boxWidth,
-        height: 14,
+        height: 12.5,
         color: rgb(1, 1, 1),
       });
       firstPage.drawText(value, {

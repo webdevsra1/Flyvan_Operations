@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { STATIONS, type Station } from '../lib/constants';
 import { hashPassword } from '../lib/crypto';
-import { passwordSchema, usernameSchema } from '../lib/validation';
+import { emailSchema, passwordSchema, usernameSchema } from '../lib/validation';
 import {
   countAdmins,
   createUserRecord,
@@ -11,6 +11,7 @@ import {
   type UserRole,
 } from '../services/auth';
 import { recordAudit } from '../services/audit';
+import { isEmailConfigured, sendTestEmail } from '../services/email';
 import { generateOneTimePassword } from './auth';
 import { Layout } from '../views/layout';
 import { Alert, Badge, Card, Field, PrimaryButton } from '../views/ui';
@@ -45,6 +46,8 @@ userRoutes.get('/users', async (c) => {
   const users = await loadUsers(c.env.DB);
   const error = c.req.query('error');
   const success = c.req.query('success');
+  const emailReady = isEmailConfigured(c.env);
+  const emailFrom = c.env.EMAIL_FROM?.trim() || '';
 
   return c.html(
     <Layout
@@ -57,6 +60,43 @@ userRoutes.get('/users', async (c) => {
     >
       {error && <Alert message={error} tone="error" />}
       {success && <Alert message={success} tone="success" />}
+
+      <Card
+        title="Email Delivery (Resend)"
+        subtitle="Used for onboarding invite links, signed contract copies on approval, and weekly invoice statements."
+      >
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2 text-sm text-slate-700">
+            <Badge
+              text={emailReady ? 'Configured' : 'Missing Secrets'}
+              tone={emailReady ? 'green' : 'amber'}
+            />
+            {emailReady ? (
+              <span>
+                Sending from <strong class="font-mono text-xs text-slate-900">{emailFrom}</strong>
+              </span>
+            ) : (
+              <span>
+                Set <code class="font-mono text-xs">RESEND_API_KEY</code> and{' '}
+                <code class="font-mono text-xs">EMAIL_FROM</code> in Cloudflare Worker secrets.
+              </span>
+            )}
+          </div>
+          {emailReady && (
+            <form method="post" action="/users/email-test" class="flex flex-wrap items-end gap-2">
+              <Field label="Send Test To" className="w-60">
+                <input name="to" type="email" required maxlength={160} placeholder="you@flyvanexpress.com" />
+              </Field>
+              <button
+                type="submit"
+                class="inline-flex h-10 shrink-0 items-center justify-center rounded-lg border border-brand-200 bg-brand-50 px-3.5 text-xs font-semibold text-brand-700 hover:bg-brand-100 cursor-pointer"
+              >
+                Send Test Email
+              </button>
+            </form>
+          )}
+        </div>
+      </Card>
 
       <Card
         title="Create User Account"
@@ -463,4 +503,39 @@ userRoutes.post('/users/:id/delete', async (c) => {
   });
 
   return c.redirect('/users?success=' + encodeURIComponent(`Removed user ${target.username}.`));
+});
+
+userRoutes.post('/users/email-test', async (c) => {
+  const actor = c.get('user');
+  if (!actor) return c.redirect('/login');
+  if (!actor.isAdmin) return c.text('Admin access required.', 403);
+
+  const body = await c.req.parseBody();
+  const parsed = emailSchema.safeParse(String(body.to ?? '').trim());
+  if (!parsed.success) {
+    return c.redirect('/users?error=' + encodeURIComponent('Enter a valid email address for the test email.'));
+  }
+
+  const result = await sendTestEmail({
+    env: c.env,
+    to: parsed.data,
+    actorName: actor.fullName,
+  });
+
+  await recordAudit({
+    db: c.env.DB,
+    actorUserId: actor.id,
+    actorUsername: actor.username,
+    action: result.sent ? 'test_email_sent' : 'test_email_failed',
+    targetType: 'system',
+    targetId: 0,
+    details: { to: parsed.data, reason: result.reason ?? null, resendId: result.id ?? null },
+    ip: getClientIp(c),
+    dataKey: c.env.DATA_KEY,
+  });
+
+  if (result.sent) {
+    return c.redirect('/users?success=' + encodeURIComponent(`Test email sent to ${parsed.data}. Check your inbox.`));
+  }
+  return c.redirect('/users?error=' + encodeURIComponent(result.reason || 'Test email failed.'));
 });

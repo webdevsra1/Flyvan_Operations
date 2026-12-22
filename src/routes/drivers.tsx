@@ -1641,6 +1641,7 @@ async function deliverSignedContractsEmail(params: {
   }
 
   const attachments: Array<{ filename: string; bytes: Uint8Array }> = [];
+  const usedNames = new Set<string>();
   for (const s of toSend) {
     const bytes = await unsealFromR2(
       params.env.FILES,
@@ -1652,7 +1653,12 @@ async function deliverSignedContractsEmail(params: {
     if ((await sha256Hex(bytes)) !== s.document_sha256) continue;
     const compatBytes = needsPdfCompatRewrite(bytes) ? await rewritePdfClassicXref(bytes) : bytes;
     const cleanTitle = s.title.replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || `Contract-${s.id}`;
-    attachments.push({ filename: `Flyvan-${cleanTitle}.pdf`, bytes: compatBytes });
+    let filename = `Flyvan-${cleanTitle}.pdf`;
+    if (usedNames.has(filename.toLowerCase())) {
+      filename = `Flyvan-${cleanTitle}-${s.id}.pdf`;
+    }
+    usedNames.add(filename.toLowerCase());
+    attachments.push({ filename, bytes: compatBytes });
   }
 
   const result = await sendSignedContractsEmail({

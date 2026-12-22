@@ -22,6 +22,10 @@ function escapeHtml(value: string): string {
     .replaceAll("'", '&#39;');
 }
 
+export function isEmailConfigured(env: Env): boolean {
+  return Boolean(env.RESEND_API_KEY?.trim() && env.EMAIL_FROM?.trim());
+}
+
 async function sendResendEmail(params: {
   env: Env;
   to: string;
@@ -42,28 +46,40 @@ async function sendResendEmail(params: {
     return { sent: false, reason: 'Driver does not have a valid email address on file.' };
   }
 
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      from,
-      to: [params.to],
-      subject: params.subject,
-      html: params.html,
-      text: params.text,
-      ...(params.attachments?.length
-        ? {
-            attachments: params.attachments.map((a) => ({
-              filename: a.filename,
-              content: bytesToBase64(a.bytes),
-            })),
-          }
-        : {}),
-    }),
-  });
+  let response: Response;
+  try {
+    response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from,
+        to: [params.to],
+        subject: params.subject,
+        html: params.html,
+        text: params.text,
+        ...(params.attachments?.length
+          ? {
+              attachments: params.attachments.map((a) => ({
+                filename: a.filename,
+                content: bytesToBase64(a.bytes),
+              })),
+            }
+          : {}),
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+    return {
+      sent: false,
+      reason: isTimeout
+        ? 'Email provider timed out after 10 seconds. Please retry.'
+        : `Email request failed: ${err instanceof Error ? err.message : 'network error'}`,
+    };
+  }
 
   if (!response.ok) {
     const errText = (await response.text().catch(() => '')).slice(0, 240);
@@ -75,6 +91,39 @@ async function sendResendEmail(params: {
 
   const data = (await response.json().catch(() => ({}))) as { id?: string };
   return { sent: true, id: data.id };
+}
+
+export async function sendTestEmail(params: {
+  env: Env;
+  to: string;
+  actorName: string;
+}): Promise<EmailSendResult> {
+  const safeName = escapeHtml(params.actorName);
+  const from = escapeHtml(params.env.EMAIL_FROM?.trim() || '');
+  const html = `
+    <div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1e293b;line-height:1.5;max-width:600px;margin:0 auto;">
+      <h2 style="color:#510bb8;margin-bottom:8px;">Flyvan Express Email Test</h2>
+      <p>Hi ${safeName},</p>
+      <p>This is a test message confirming that Flyvan Operations email delivery is working properly from <strong>${from}</strong>.</p>
+      <p style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;padding-top:12px;margin-top:24px;">Flyvan Express Operations · Ottawa &amp; Pembroke</p>
+    </div>
+  `.trim();
+
+  const text = [
+    `Hi ${params.actorName},`,
+    '',
+    `This is a test message confirming that Flyvan Operations email delivery is working properly from ${params.env.EMAIL_FROM?.trim() || ''}.`,
+    '',
+    'Flyvan Express Operations · Ottawa & Pembroke',
+  ].join('\n');
+
+  return sendResendEmail({
+    env: params.env,
+    to: params.to,
+    subject: 'Flyvan Express Operations — Test Email',
+    html,
+    text,
+  });
 }
 
 export async function sendSignedContractsEmail(params: {
