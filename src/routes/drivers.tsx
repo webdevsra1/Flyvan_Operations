@@ -975,21 +975,27 @@ driverRoutes.get('/drivers', async (c) => {
                   />
                 </details>
 
-                <div class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-white/70 px-4 py-2.5 text-xs">
+                <div class="flex flex-wrap items-end justify-between gap-3 border-t border-slate-100 bg-white/70 px-4 py-2.5 text-xs">
                   <span class={hasPending ? 'font-semibold text-amber-800' : missing.length ? 'text-rose-700' : 'text-emerald-700 font-medium'}>
                     {statusNote}
                   </span>
-                  <form method="post" action={`/drivers/${d.id}/quick`} class="flex flex-wrap items-center gap-2">
-                    <select name="status" class="control-sm !w-auto min-w-[112px]">
-                      {DRIVER_STATUSES.map((s) => (
-                        <option value={s} selected={d.status === s}>{s}</option>
-                      ))}
-                    </select>
-                    <select name="insurance" class="control-sm !w-auto min-w-[104px]">
-                      {INSURANCE_CHOICES.map((ins) => (
-                        <option value={ins} selected={d.insurance === ins}>{ins}</option>
-                      ))}
-                    </select>
+                  <form method="post" action={`/drivers/${d.id}/quick`} class="flex flex-wrap items-end gap-2">
+                    <label class="flex flex-col gap-1">
+                      <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-600">Status</span>
+                      <select name="status" class="control-sm !w-auto min-w-[112px]">
+                        {DRIVER_STATUSES.map((s) => (
+                          <option value={s} selected={d.status === s}>{s}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label class="flex flex-col gap-1">
+                      <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-600">Insurance</span>
+                      <select name="insurance" class="control-sm !w-auto min-w-[104px]">
+                        {INSURANCE_CHOICES.map((ins) => (
+                          <option value={ins} selected={d.insurance === ins}>{ins}</option>
+                        ))}
+                      </select>
+                    </label>
                     <button
                       type="submit"
                       class="inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-slate-800 px-3 text-xs font-semibold text-white transition hover:bg-slate-900 cursor-pointer"
