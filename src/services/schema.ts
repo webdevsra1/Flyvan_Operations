@@ -34,7 +34,8 @@ export async function ensureSchema(db: D1Database): Promise<void> {
       db.prepare('PRAGMA table_info(drivers)'),
       db.prepare('PRAGMA table_info(driver_vehicles)'),
     ]);
-    const hasActive = (fleetCols.results as { name: string }[]).some((col) => col.name === 'active');
+    const fleetColNames = new Set((fleetCols.results as { name: string }[]).map((col) => col.name));
+    const hasActive = fleetColNames.has('active');
     const hasContractsEmailed = (driverCols.results as { name: string }[]).some(
       (col) => col.name === 'contracts_emailed_at',
     );
@@ -42,6 +43,18 @@ export async function ensureSchema(db: D1Database): Promise<void> {
     const upgrades: D1PreparedStatement[] = [];
     if (!hasActive) {
       upgrades.push(db.prepare('ALTER TABLE fleet ADD COLUMN active INTEGER NOT NULL DEFAULT 1'));
+    }
+    if (!fleetColNames.has('rental_start_date')) {
+      upgrades.push(db.prepare('ALTER TABLE fleet ADD COLUMN rental_start_date TEXT'));
+    }
+    if (!fleetColNames.has('rental_end_date')) {
+      upgrades.push(db.prepare('ALTER TABLE fleet ADD COLUMN rental_end_date TEXT'));
+    }
+    if (!fleetColNames.has('rental_days')) {
+      upgrades.push(db.prepare('ALTER TABLE fleet ADD COLUMN rental_days INTEGER'));
+    }
+    if (!fleetColNames.has('rental_cost_cents')) {
+      upgrades.push(db.prepare('ALTER TABLE fleet ADD COLUMN rental_cost_cents INTEGER'));
     }
     if (!hasContractsEmailed) {
       upgrades.push(db.prepare('ALTER TABLE drivers ADD COLUMN contracts_emailed_at TEXT'));

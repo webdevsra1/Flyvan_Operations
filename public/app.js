@@ -960,13 +960,56 @@
     }
 
     const syncFleetFromHash = () => {
-      const hashId = (window.location.hash || '').replace(/^#/, '');
-      if (!hashId) return;
+      const rawHash = (window.location.hash || '').replace(/^#/, '');
+      if (!rawHash) return;
+      const openEdit = rawHash.startsWith('edit-');
+      const val = openEdit ? rawHash.slice(5) : rawHash;
       for (const ctrl of sectionControllers) {
-        if (ctrl.selectByValue(hashId)) break;
+        if (ctrl.selectByValue(val)) {
+          if (openEdit) {
+            const editDetails = document.querySelector(`details[data-van-edit="${val}"]`);
+            if (editDetails) {
+              editDetails.open = true;
+              editDetails.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+          }
+          break;
+        }
       }
     };
     syncFleetFromHash();
     window.addEventListener('hashchange', syncFleetFromHash);
+  }
+
+  // Fleet Add/Edit form: toggle Company vs Rental fields + auto-calculate Total Rented Days
+  for (const form of document.querySelectorAll('form[data-fleet-ownership-form]')) {
+    const ownershipSelect = form.querySelector('select[name="ownership"]');
+    const companyOnly = form.querySelectorAll('[data-company-only]');
+    const rentalOnly = form.querySelectorAll('[data-rental-only]');
+    const rentalRequired = form.querySelectorAll('[data-rental-required]');
+    const startInput = form.querySelector('input[data-rental-start]');
+    const endInput = form.querySelector('input[data-rental-end]');
+    const daysInput = form.querySelector('input[data-rental-days]');
+
+    const syncOwnership = () => {
+      const isRental = ownershipSelect?.value === 'Rental';
+      for (const el of companyOnly) el.classList.toggle('hidden', isRental);
+      for (const el of rentalOnly) el.classList.toggle('hidden', !isRental);
+      for (const el of rentalRequired) el.required = isRental;
+    };
+
+    const syncDays = () => {
+      if (!startInput || !endInput || !daysInput) return;
+      if (!startInput.value || !endInput.value) return;
+      const startMs = Date.parse(`${startInput.value}T12:00:00Z`);
+      const endMs = Date.parse(`${endInput.value}T12:00:00Z`);
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return;
+      daysInput.value = String(Math.round((endMs - startMs) / 86_400_000) + 1);
+    };
+
+    ownershipSelect?.addEventListener('change', syncOwnership);
+    startInput?.addEventListener('change', syncDays);
+    endInput?.addEventListener('change', syncDays);
+    syncOwnership();
   }
 })();

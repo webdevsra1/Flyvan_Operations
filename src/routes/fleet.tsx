@@ -3,11 +3,16 @@ import {
   REPAIR_TYPES,
   STATIONS,
   VEHICLE_TYPES,
+  centsToDollars,
+  dayDiff,
   dayNow,
+  formatMoney,
+  inclusiveDayCount,
   offsetDay,
   validDay,
   weekStart,
   weekdayIndex,
+  parseCents,
   type Station,
   type VehicleType,
 } from '../lib/constants';
@@ -31,9 +36,51 @@ interface FleetRow {
   year: number;
   plate: string;
   oil_change_km: number | null;
+  rental_start_date: string | null;
+  rental_end_date: string | null;
+  rental_days: number | null;
+  rental_cost_cents: number | null;
   registration_format: string | null;
   registration_r2_key: string | null;
   active: number;
+}
+
+export function rentalEndBadge(
+  van: Pick<FleetRow, 'ownership' | 'active' | 'rental_end_date'>,
+  today: string,
+): { text: string; tone: 'red' | 'amber' | 'green'; urgent: boolean } | null {
+  if (van.ownership !== 'Rental' || van.active !== 1) return null;
+  if (!van.rental_end_date) {
+    return { text: 'Set rental dates & cost in Edit Vehicle Details', tone: 'amber', urgent: false };
+  }
+  const daysLeft = dayDiff(today, van.rental_end_date);
+  if (daysLeft < 0) {
+    const ago = Math.abs(daysLeft);
+    return {
+      text: `Rental ended ${ago} day${ago === 1 ? '' : 's'} ago (${van.rental_end_date}) — modify or return rental`,
+      tone: 'red',
+      urgent: true,
+    };
+  }
+  if (daysLeft === 0) {
+    return {
+      text: `Rental ends today (${van.rental_end_date}) — modify or return rental`,
+      tone: 'red',
+      urgent: true,
+    };
+  }
+  if (daysLeft <= 7) {
+    return {
+      text: `Rental ends in ${daysLeft} day${daysLeft === 1 ? '' : 's'} (${van.rental_end_date}) — remember to modify rental`,
+      tone: 'amber',
+      urgent: true,
+    };
+  }
+  return {
+    text: `Rental ends ${van.rental_end_date} · ${daysLeft} days remaining`,
+    tone: 'green',
+    urgent: false,
+  };
 }
 
 interface MileageRow {
@@ -218,6 +265,11 @@ fleetRoutes.get('/fleet', async (c) => {
         : vanDetails;
   const companyVans = visibleVans.filter((item) => item.van.ownership === 'Company');
   const rentalVans = visibleVans.filter((item) => item.van.ownership === 'Rental');
+  const rentalReminders = vanDetails
+    .map((item) => ({ van: item.van, badge: rentalEndBadge(item.van, today) }))
+    .filter((entry): entry is { van: FleetRow; badge: NonNullable<ReturnType<typeof rentalEndBadge>> } =>
+      Boolean(entry.badge?.urgent),
+    );
   const visibleOwnedVans =
     statusFilter === 'active'
       ? ownedVans.filter((d) => d.status !== 'Inactive')
@@ -229,26 +281,28 @@ fleetRoutes.get('/fleet', async (c) => {
     { van: v, mileage, repairs, latestMileage, distance, missingSunday }: (typeof vanDetails)[number],
     sectionKey: 'company' | 'rental',
     isFirst: boolean,
-  ) => (
-    <section
-      id={`van-${v.id}`}
-      data-fleet-detail={sectionKey}
-      data-fleet-value={`van-${v.id}`}
-      class={`mt-5 border-t border-slate-200 pt-5 ${isFirst ? '' : 'hidden'}`}
-    >
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div class="flex flex-wrap items-center gap-2">
-            <h3 class="text-lg font-bold text-slate-900">{v.name}</h3>
-            <Badge text={v.station} tone="purple" />
-            <Badge text={v.ownership} tone={v.ownership === 'Company' ? 'blue' : 'slate'} />
-            <Badge text={v.vehicle_type} tone="slate" />
-            {v.active === 0 && <Badge text="Inactive" tone="red" />}
+  ) => {
+    const rBadge = rentalEndBadge(v, today);
+    return (
+      <section
+        id={`van-${v.id}`}
+        data-fleet-detail={sectionKey}
+        data-fleet-value={`van-${v.id}`}
+        class={`mt-5 border-t border-slate-200 pt-5 ${isFirst ? '' : 'hidden'}`}
+      >
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-lg font-bold text-slate-900">{v.name}</h3>
+              <Badge text={v.station} tone="purple" />
+              <Badge text={v.ownership} tone={v.ownership === 'Company' ? 'blue' : 'slate'} />
+              <Badge text={v.vehicle_type} tone="slate" />
+              {v.active === 0 && <Badge text="Inactive" tone="red" />}
+            </div>
+            <p class="mt-1 text-sm text-slate-600">
+              {v.year} {v.make} {v.model} · Plate <span class="font-mono font-semibold">{v.plate}</span>
+            </p>
           </div>
-          <p class="mt-1 text-sm text-slate-600">
-            {v.year} {v.make} {v.model} · Plate <span class="font-mono font-semibold">{v.plate}</span>
-          </p>
-        </div>
         {v.registration_r2_key && (
           <div class="flex flex-wrap gap-2">
             <a
@@ -355,6 +409,49 @@ fleetRoutes.get('/fleet', async (c) => {
         </div>
       )}
 
+      {v.ownership === 'Rental' && (
+        <div class="mt-3 space-y-3">
+          {rBadge && (
+            <div class="flex flex-wrap items-center gap-2">
+              <Badge text={rBadge.text} tone={rBadge.tone} />
+              <a
+                href={`#edit-van-${v.id}`}
+                class="inline-flex items-center rounded-md border border-brand-200 bg-brand-50 px-2.5 py-0.5 text-xs font-semibold text-brand-700 hover:bg-brand-100"
+              >
+                Modify Rental →
+              </a>
+            </div>
+          )}
+          <dl class="grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50/60 p-3 text-xs sm:grid-cols-4">
+            <div>
+              <dt class="font-semibold uppercase tracking-wide text-slate-500">Rental Start Date</dt>
+              <dd class="mt-0.5 text-sm font-semibold text-slate-900">{v.rental_start_date || '—'}</dd>
+            </div>
+            <div>
+              <dt class="font-semibold uppercase tracking-wide text-slate-500">Rental End Date</dt>
+              <dd class="mt-0.5 text-sm font-semibold text-slate-900">{v.rental_end_date || '—'}</dd>
+            </div>
+            <div>
+              <dt class="font-semibold uppercase tracking-wide text-slate-500">Total Rented Days</dt>
+              <dd class="mt-0.5 text-sm font-semibold text-slate-900">
+                {v.rental_days !== null ? `${v.rental_days} day${v.rental_days === 1 ? '' : 's'}` : '—'}
+              </dd>
+            </div>
+            <div>
+              <dt class="font-semibold uppercase tracking-wide text-slate-500">Total Rental Cost</dt>
+              <dd class="mt-0.5 text-sm font-semibold text-slate-900">
+                {v.rental_cost_cents !== null ? formatMoney(v.rental_cost_cents) : '—'}
+                {v.rental_cost_cents !== null && v.rental_days && v.rental_days > 0 ? (
+                  <span class="ml-1.5 text-xs font-normal text-slate-500">
+                    ({formatMoney(Math.round(v.rental_cost_cents / v.rental_days))}/day)
+                  </span>
+                ) : null}
+              </dd>
+            </div>
+          </dl>
+        </div>
+      )}
+
       <div class="mt-4 space-y-2 border-t border-slate-200 pt-3 text-sm">
         {v.ownership === 'Company' && (
           <details class="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
@@ -396,9 +493,9 @@ fleetRoutes.get('/fleet', async (c) => {
           </form>
         </details>
 
-        <details class="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+        <details data-van-edit={`van-${v.id}`} class="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
           <summary class="cursor-pointer font-semibold text-slate-900">Edit Vehicle Details</summary>
-          <form method="post" action={`/fleet/${v.id}`} enctype="multipart/form-data" class="mt-3 grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <form method="post" action={`/fleet/${v.id}`} enctype="multipart/form-data" data-fleet-ownership-form class="mt-3 grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Field label="Van Name" required>
               <input name="name" type="text" required maxlength={120} value={v.name} />
             </Field>
@@ -434,9 +531,61 @@ fleetRoutes.get('/fleet', async (c) => {
             <Field label="Plate" required>
               <input name="plate" type="text" required maxlength={15} value={v.plate} />
             </Field>
-            <Field label="Last Oil Change (km)">
-              <input name="oil_change_km" type="number" min={0} max={9999999} value={v.oil_change_km !== null ? String(v.oil_change_km) : ''} />
-            </Field>
+            <div data-company-only class={v.ownership === 'Company' ? '' : 'hidden'}>
+              <Field label="Last Oil Change (km)">
+                <input name="oil_change_km" type="number" min={0} max={9999999} value={v.oil_change_km !== null ? String(v.oil_change_km) : ''} />
+              </Field>
+            </div>
+            <div
+              data-rental-only
+              class={`grid gap-4 sm:col-span-2 sm:grid-cols-2 lg:col-span-4 lg:grid-cols-4 ${v.ownership === 'Rental' ? '' : 'hidden'}`}
+            >
+              <Field label="Rental Start Date" required>
+                <input
+                  name="rental_start_date"
+                  type="date"
+                  data-rental-start
+                  data-rental-required="1"
+                  required={v.ownership === 'Rental'}
+                  value={v.rental_start_date ?? ''}
+                />
+              </Field>
+              <Field label="Rental End Date" required>
+                <input
+                  name="rental_end_date"
+                  type="date"
+                  data-rental-end
+                  data-rental-required="1"
+                  required={v.ownership === 'Rental'}
+                  value={v.rental_end_date ?? ''}
+                />
+              </Field>
+              <Field label="Total Rented Days" required hint="Auto-calculated from dates">
+                <input
+                  name="rental_days"
+                  type="number"
+                  min={1}
+                  max={3650}
+                  data-rental-days
+                  data-rental-required="1"
+                  required={v.ownership === 'Rental'}
+                  value={v.rental_days !== null ? String(v.rental_days) : ''}
+                />
+              </Field>
+              <Field label="Total Cost of Rental ($)" required>
+                <input
+                  name="rental_cost"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="9999999"
+                  data-rental-required="1"
+                  required={v.ownership === 'Rental'}
+                  value={v.rental_cost_cents !== null ? centsToDollars(v.rental_cost_cents) : ''}
+                  placeholder="e.g. 1250.00"
+                />
+              </Field>
+            </div>
             <Field label="Status">
               <select name="active">
                 <option value="1" selected={v.active === 1}>Active</option>
@@ -477,7 +626,8 @@ fleetRoutes.get('/fleet', async (c) => {
         )}
       </div>
     </section>
-  );
+    );
+  };
 
   return c.html(
     <Layout
@@ -491,13 +641,37 @@ fleetRoutes.get('/fleet', async (c) => {
       {error && <Alert message={error} tone="error" />}
       {success && <Alert message={success} tone="success" />}
 
+      {rentalReminders.length > 0 && (
+        <div
+          role="status"
+          class="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 shadow-xs"
+        >
+          <p class="font-bold">Rental End Date Reminder — Remember to modify or renew rental:</p>
+          <ul class="mt-2 space-y-1.5">
+            {rentalReminders.map(({ van: rv, badge }) => (
+              <li class="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong>{rv.name}</strong> ({rv.station}) — {badge.text}
+                </span>
+                <a
+                  href={`#edit-van-${rv.id}`}
+                  class="inline-flex items-center rounded-lg bg-amber-900 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-800"
+                >
+                  Modify Rental →
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <details open={vans.length === 0} class="group rounded-2xl border border-slate-200/90 bg-white shadow-xs">
         <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-5 py-4 text-base font-bold text-slate-900 hover:bg-slate-50/70">
           <span>Add Company or Rental Van</span>
           <span class="text-xs font-semibold text-brand-700 group-open:hidden">+ Add Van</span>
           <span class="hidden text-xs font-semibold text-slate-500 group-open:inline">Hide Form</span>
         </summary>
-        <form method="post" action="/fleet" enctype="multipart/form-data" class="grid items-start gap-4 border-t border-slate-200 p-5 sm:grid-cols-2 lg:grid-cols-4 sm:p-6">
+        <form method="post" action="/fleet" enctype="multipart/form-data" data-fleet-ownership-form class="grid items-start gap-4 border-t border-slate-200 p-5 sm:grid-cols-2 lg:grid-cols-4 sm:p-6">
           <Field label="Van Name" required>
             <input name="name" type="text" required maxlength={120} placeholder="e.g. Ottawa Van 1" />
           </Field>
@@ -533,9 +707,25 @@ fleetRoutes.get('/fleet', async (c) => {
           <Field label="Plate" required>
             <input name="plate" type="text" required maxlength={15} autocapitalize="characters" />
           </Field>
-          <Field label="Last Oil Change (km)" hint="Company vans only">
-            <input name="oil_change_km" type="number" min={0} max={9999999} />
-          </Field>
+          <div data-company-only>
+            <Field label="Last Oil Change (km)" hint="Company vans only">
+              <input name="oil_change_km" type="number" min={0} max={9999999} />
+            </Field>
+          </div>
+          <div data-rental-only class="hidden grid gap-4 sm:col-span-2 sm:grid-cols-2 lg:col-span-4 lg:grid-cols-4">
+            <Field label="Rental Start Date" required>
+              <input name="rental_start_date" type="date" data-rental-start data-rental-required="1" />
+            </Field>
+            <Field label="Rental End Date" required>
+              <input name="rental_end_date" type="date" data-rental-end data-rental-required="1" />
+            </Field>
+            <Field label="Total Rented Days" required hint="Auto-calculated from dates">
+              <input name="rental_days" type="number" min={1} max={3650} data-rental-days data-rental-required="1" />
+            </Field>
+            <Field label="Total Cost of Rental ($)" required>
+              <input name="rental_cost" type="number" step="0.01" min="0" max="9999999" data-rental-required="1" placeholder="e.g. 1250.00" />
+            </Field>
+          </div>
           <Field label="Registration Photo" required className="sm:col-span-2 lg:col-span-3">
             <input name="registration" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" required />
           </Field>
@@ -895,6 +1085,10 @@ async function handleSaveFleet(c: AppContext, id: number | null) {
   const yearVal = validYearForVehicle(str('year'));
   const plate = str('plate').toUpperCase();
   const oilText = str('oil_change_km');
+  const rentalStartRaw = str('rental_start_date');
+  const rentalEndRaw = str('rental_end_date');
+  const rentalDaysRaw = str('rental_days');
+  const rentalCostRaw = str('rental_cost');
 
   if (
     !name ||
@@ -913,6 +1107,39 @@ async function handleSaveFleet(c: AppContext, id: number | null) {
     (oilText && !/^\d{1,7}$/.test(oilText))
   ) {
     return c.redirect('/fleet?error=' + encodeURIComponent('Check the van name, station, type, ownership, make, model, year, and plate.'));
+  }
+
+  let rentalStartDate: string | null = null;
+  let rentalEndDate: string | null = null;
+  let rentalDays: number | null = null;
+  let rentalCostCents: number | null = null;
+
+  if (ownership === 'Rental') {
+    const hasAnyRentalInput = Boolean(rentalStartRaw || rentalEndRaw || rentalDaysRaw || rentalCostRaw);
+    if (!existing || hasAnyRentalInput) {
+      if (!validDay(rentalStartRaw) || !validDay(rentalEndRaw) || rentalEndRaw < rentalStartRaw) {
+        return c.redirect(
+          '/fleet?error=' +
+            encodeURIComponent('Enter valid Rental Start Date and Rental End Date (end date must be on or after start date).'),
+        );
+      }
+      const computedDays = inclusiveDayCount(rentalStartRaw, rentalEndRaw);
+      if (rentalDaysRaw) {
+        if (!/^\d{1,4}$/.test(rentalDaysRaw) || Number(rentalDaysRaw) < 1 || Number(rentalDaysRaw) > 3650) {
+          return c.redirect('/fleet?error=' + encodeURIComponent('Total Rented Days must be between 1 and 3,650.'));
+        }
+        rentalDays = Number(rentalDaysRaw);
+      } else {
+        rentalDays = computedDays;
+      }
+      const parsedCost = parseCents(rentalCostRaw);
+      if (parsedCost === null) {
+        return c.redirect('/fleet?error=' + encodeURIComponent('Enter a valid Total Cost of Rental (e.g. 1250.00).'));
+      }
+      rentalStartDate = rentalStartRaw;
+      rentalEndDate = rentalEndRaw;
+      rentalCostCents = parsedCost;
+    }
   }
 
   let photo: ParsedPhoto | null = null;
@@ -939,15 +1166,53 @@ async function handleSaveFleet(c: AppContext, id: number | null) {
 
   if (existing && vanId) {
     await c.env.DB.prepare(
-      'UPDATE fleet SET name = ?, station = ?, ownership = ?, vehicle_type = ?, make = ?, model = ?, year = ?, plate = ?, oil_change_km = ?, active = ? WHERE id = ?',
+      `UPDATE fleet
+       SET name = ?, station = ?, ownership = ?, vehicle_type = ?, make = ?, model = ?, year = ?, plate = ?,
+           oil_change_km = ?, rental_start_date = ?, rental_end_date = ?, rental_days = ?, rental_cost_cents = ?, active = ?
+       WHERE id = ?`,
     )
-      .bind(name, station, ownership, vehicleType, make, model, yearVal, plate, oilKm, activeVal, vanId)
+      .bind(
+        name,
+        station,
+        ownership,
+        vehicleType,
+        make,
+        model,
+        yearVal,
+        plate,
+        oilKm,
+        rentalStartDate,
+        rentalEndDate,
+        rentalDays,
+        rentalCostCents,
+        activeVal,
+        vanId,
+      )
       .run();
   } else {
     const res = await c.env.DB.prepare(
-      'INSERT INTO fleet (name, station, ownership, vehicle_type, make, model, year, plate, oil_change_km, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      `INSERT INTO fleet
+         (name, station, ownership, vehicle_type, make, model, year, plate, oil_change_km,
+          rental_start_date, rental_end_date, rental_days, rental_cost_cents, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-      .bind(name, station, ownership, vehicleType, make, model, yearVal, plate, oilKm, 1, new Date().toISOString())
+      .bind(
+        name,
+        station,
+        ownership,
+        vehicleType,
+        make,
+        model,
+        yearVal,
+        plate,
+        oilKm,
+        rentalStartDate,
+        rentalEndDate,
+        rentalDays,
+        rentalCostCents,
+        1,
+        new Date().toISOString(),
+      )
       .run();
     vanId = Number(res.meta.last_row_id);
   }
@@ -971,7 +1236,15 @@ async function handleSaveFleet(c: AppContext, id: number | null) {
     targetType: 'fleet',
     targetId: vanId!,
     station,
-    details: { name, plate, ownership, vehicleType },
+    details: {
+      name,
+      plate,
+      ownership,
+      vehicleType,
+      ...(ownership === 'Rental'
+        ? { rentalStartDate, rentalEndDate, rentalDays, rentalCostCents }
+        : {}),
+    },
     ip: getClientIp(c),
     dataKey: c.env.DATA_KEY,
   });

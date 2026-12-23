@@ -53,12 +53,15 @@ dashboardRoutes.get('/', async (c) => {
   const currWeek = weekStart(today);
   const stationsToCheck = user.isAdmin ? [...STATIONS] : [user.station!];
 
+  const rentalRemindCutoff = offsetDay(today, 7);
+
   const [
     activeDriversRes,
     todayRoutesRes,
     pendingInvoicesRes,
     incompleteDriversRes,
     oilVansRes,
+    expiringRentalsRes,
     prevReviewsRes,
     prevRouteCountsRes,
     prevEventCountsRes,
@@ -108,6 +111,19 @@ dashboardRoutes.get('/', async (c) => {
            FROM fleet f
            WHERE f.ownership = 'Company' AND f.active = 1 AND f.station = ?`,
         ).bind(user.station),
+    user.isAdmin
+      ? c.env.DB.prepare(
+          `SELECT id, name, station, rental_end_date
+           FROM fleet
+           WHERE ownership = 'Rental' AND active = 1 AND rental_end_date IS NOT NULL AND rental_end_date <= ?
+           ORDER BY rental_end_date ASC`,
+        ).bind(rentalRemindCutoff)
+      : c.env.DB.prepare(
+          `SELECT id, name, station, rental_end_date
+           FROM fleet
+           WHERE ownership = 'Rental' AND active = 1 AND station = ? AND rental_end_date IS NOT NULL AND rental_end_date <= ?
+           ORDER BY rental_end_date ASC`,
+        ).bind(user.station, rentalRemindCutoff),
     c.env.DB.prepare('SELECT station, route_count, event_count FROM dispatch_reviews WHERE day = ?').bind(yesterday),
     c.env.DB.prepare('SELECT station, COUNT(*) AS n FROM routes WHERE day = ? GROUP BY station').bind(yesterday),
     c.env.DB.prepare('SELECT station, COUNT(*) AS n FROM route_events WHERE day = ? GROUP BY station').bind(yesterday),
@@ -118,6 +134,12 @@ dashboardRoutes.get('/', async (c) => {
   const pendingInvoicesRow = pendingInvoicesRes.results[0] as { n: number } | undefined;
   const incompleteDriversRow = incompleteDriversRes.results[0] as { n: number } | undefined;
   const oilVansRows = oilVansRes.results as { name: string; station: string; latest_km: number | null; baseline_km: number | null }[];
+  const expiringRentalsRows = expiringRentalsRes.results as {
+    id: number;
+    name: string;
+    station: string;
+    rental_end_date: string;
+  }[];
   const prevReviewsRows = prevReviewsRes.results as { station: string; route_count: number; event_count: number }[];
   const prevRouteCountsRows = prevRouteCountsRes.results as { station: string; n: number }[];
   const prevEventCountsRows = prevEventCountsRes.results as { station: string; n: number }[];
@@ -167,6 +189,15 @@ dashboardRoutes.get('/', async (c) => {
       tone: 'rose',
     });
   }
+  if (expiringRentalsRows.length > 0) {
+    const hasExpired = expiringRentalsRows.some((rv) => rv.rental_end_date <= today);
+    attention.push({
+      label: `${expiringRentalsRows.length} rental van${expiringRentalsRows.length === 1 ? '' : 's'} ending soon or past end date — remember to modify rental`,
+      detail: expiringRentalsRows.map((rv) => `${rv.name} (${rv.station}, ends ${rv.rental_end_date})`).join(', '),
+      href: `/fleet#edit-van-${expiringRentalsRows[0].id}`,
+      tone: hasExpired ? 'rose' : 'amber',
+    });
+  }
   if (sundayMissing.length > 0) {
     attention.push({
       label: `${sundayMissing.length} company van${sundayMissing.length === 1 ? '' : 's'} missing Sunday odometer reading`,
@@ -201,7 +232,7 @@ dashboardRoutes.get('/', async (c) => {
         { href: '/dispatch', label: 'Daily Dispatch', desc: 'AI route import, driver/van assignments & splits', icon: 'dispatch' },
         { href: '/drivers', label: 'Driver Directory', desc: 'Search drivers, documents & contract evidence', icon: 'drivers', badge: incompleteDrivers ? `${incompleteDrivers} incomplete` : undefined },
         { href: '/onboarding', label: 'Onboarding Queue', desc: 'Invite drivers & approve submissions', icon: 'onboarding', badge: pendingOnboarding ? `${pendingOnboarding} pending` : undefined },
-        { href: '/fleet', label: 'Fleet & Maintenance', desc: 'Company/rental vans, Sunday mileage & oil alerts', icon: 'fleet', badge: overdueOilVans.length ? `${overdueOilVans.length} oil due` : sundayMissing.length ? `${sundayMissing.length} due` : undefined },
+        { href: '/fleet', label: 'Fleet & Maintenance', desc: 'Company/rental vans, Sunday mileage & oil alerts', icon: 'fleet', badge: overdueOilVans.length ? `${overdueOilVans.length} oil due` : expiringRentalsRows.length ? `${expiringRentalsRows.length} rental due` : sundayMissing.length ? `${sundayMissing.length} due` : undefined },
       ],
     },
     {

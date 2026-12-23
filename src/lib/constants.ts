@@ -91,6 +91,16 @@ export function validDay(day: string | null | undefined): day is string {
   return offsetDay(day, 0) === day;
 }
 
+export function dayDiff(fromDay: string, toDay: string): number {
+  const fromMs = Date.parse(`${fromDay}T12:00:00Z`);
+  const toMs = Date.parse(`${toDay}T12:00:00Z`);
+  return Math.round((toMs - fromMs) / 86_400_000);
+}
+
+export function inclusiveDayCount(startDay: string, endDay: string): number {
+  return dayDiff(startDay, endDay) + 1;
+}
+
 export function weekdayLabel(day: string): string {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'UTC',

@@ -466,6 +466,23 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     fleetFd.set('registration', new File([TINY_PNG], 'van-reg.png', { type: 'image/png' }));
     expect((await admin.request('/fleet', { method: 'POST', multipart: fleetFd })).status).toBe(302);
 
+    const today = dayNow();
+    const badRentalFd = new FormData();
+    badRentalFd.set('name', 'Bad Rental');
+    badRentalFd.set('station', 'Ottawa');
+    badRentalFd.set('ownership', 'Rental');
+    badRentalFd.set('vehicle_type', 'Mini');
+    badRentalFd.set('year', '2024');
+    badRentalFd.set('make', 'Chrysler');
+    badRentalFd.set('model', 'Pacifica');
+    badRentalFd.set('plate', 'BADRNT');
+    badRentalFd.set('rental_start_date', offsetDay(today, 5));
+    badRentalFd.set('rental_end_date', today);
+    badRentalFd.set('rental_cost', '500.00');
+    badRentalFd.set('registration', new File([TINY_PNG], 'rental-reg.png', { type: 'image/png' }));
+    const badRentalRes = await admin.request('/fleet', { method: 'POST', multipart: badRentalFd });
+    expect(decodeURIComponent(badRentalRes.headers.get('location') ?? '')).toContain('Rental Start Date');
+
     const rentalFd = new FormData();
     rentalFd.set('name', 'Ottawa Rental 1');
     rentalFd.set('station', 'Ottawa');
@@ -475,13 +492,15 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     rentalFd.set('make', 'Chrysler');
     rentalFd.set('model', 'Pacifica');
     rentalFd.set('plate', 'RENT01');
+    rentalFd.set('rental_start_date', offsetDay(today, -10));
+    rentalFd.set('rental_end_date', offsetDay(today, 3));
+    rentalFd.set('rental_cost', '1400.00');
     rentalFd.set('registration', new File([TINY_PNG], 'rental-reg.png', { type: 'image/png' }));
     const rentalCreateRes = await admin.request('/fleet', { method: 'POST', multipart: rentalFd });
     expect(rentalCreateRes.status).toBe(302);
     expect(decodeURIComponent(rentalCreateRes.headers.get('location') ?? '')).not.toContain('error=');
 
     // Find a past Sunday
-    const today = dayNow();
     const pastSunday = offsetDay(today, -((weekdayIndex(today) + 1) % 7 || 7));
     expect((await admin.request('/fleet/1/mileage', { method: 'POST', form: { day: pastSunday, odometer: '16500' } })).status).toBe(302);
     const fleetHtml = await (await admin.request('/fleet')).text();
@@ -493,10 +512,18 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(fleetHtml).toContain('data-fleet-picker="owned"');
     expect(fleetHtml).toContain('Oil change due');
     expect(fleetHtml).toContain('Ottawa Rental 1');
+    expect(fleetHtml).toContain('14 days');
+    expect(fleetHtml).toContain('$1400.00');
+    expect(fleetHtml).toContain('Rental End Date Reminder');
+    expect(fleetHtml).toContain('#edit-van-2');
     expect(fleetHtml).toContain('/fleet/1/registration?preview=1');
     expect(fleetHtml).toContain('/drivers/2/registration/approved?preview=1');
     expect(fleetHtml).toContain('Open Full Image');
     expect(fleetHtml).toContain('TG01');
+
+    const dashboardHtml = await (await admin.request('/')).text();
+    expect(dashboardHtml).toContain('remember to modify rental');
+    expect(dashboardHtml).toContain('/fleet#edit-van-2');
 
     // Inline registration image previews return image MIME + inline disposition & CSP allows blob HEIC decoding
     const fleetPageRes = await admin.request('/fleet');
@@ -514,6 +541,10 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     heicVanFd.set('make', 'Dodge');
     heicVanFd.set('model', 'Caravan');
     heicVanFd.set('plate', 'HEIC01');
+    heicVanFd.set('rental_start_date', today);
+    heicVanFd.set('rental_end_date', offsetDay(today, 20));
+    heicVanFd.set('rental_days', '21');
+    heicVanFd.set('rental_cost', '1890.00');
     heicVanFd.set('registration', new File([heicBytes], 'photo.heic', { type: 'image/heic' }));
     expect((await admin.request('/fleet', { method: 'POST', multipart: heicVanFd })).status).toBe(302);
     const fleetAfterHeic = await (await admin.request('/fleet')).text();

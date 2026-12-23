@@ -1,8 +1,10 @@
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import {
+  dayDiff,
   formatMoney,
   formatRatePercent,
+  inclusiveDayCount,
   normalizedDriverCode,
   offsetDay,
   ownVanInitials,
@@ -12,6 +14,7 @@ import {
   validDay,
   weekStart,
 } from '../src/lib/constants';
+import { rentalEndBadge } from '../src/routes/fleet';
 import { sealBytes, sealText, unsealBytes, unsealText } from '../src/lib/crypto';
 import { invoiceMath } from '../src/services/invoices';
 import { extractRoutesWithVisionAI } from '../src/services/ocr';
@@ -26,6 +29,17 @@ describe('Core helpers, crypto, invoice math & Vision OCR parser', () => {
     expect(validDay('2026-02-30')).toBe(false);
     expect(weekStart('2026-12-18')).toBe('2026-12-14'); // Friday -> Monday
     expect(offsetDay('2026-12-14', 6)).toBe('2026-12-20');
+    expect(dayDiff('2026-12-01', '2026-12-01')).toBe(0);
+    expect(dayDiff('2026-12-01', '2026-12-31')).toBe(30);
+    expect(inclusiveDayCount('2026-12-01', '2026-12-31')).toBe(31);
+    expect(inclusiveDayCount('2026-12-01', '2026-12-01')).toBe(1);
+    expect(rentalEndBadge({ ownership: 'Rental', active: 1, rental_end_date: '2026-12-25' }, '2026-12-23')).toEqual({
+      text: 'Rental ends in 2 days (2026-12-25) — remember to modify rental',
+      tone: 'amber',
+      urgent: true,
+    });
+    expect(rentalEndBadge({ ownership: 'Rental', active: 1, rental_end_date: '2026-12-22' }, '2026-12-23')?.tone).toBe('red');
+    expect(rentalEndBadge({ ownership: 'Rental', active: 1, rental_end_date: '2027-01-15' }, '2026-12-23')?.urgent).toBe(false);
     expect(parseCents('123.45')).toBe(12345);
     expect(parseCents('-10.00')).toBeNull();
     expect(parsePercentBps('15')).toBe(1500);
