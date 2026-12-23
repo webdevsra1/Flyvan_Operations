@@ -450,6 +450,7 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     const drv2Html = await (await admin.request('/drivers?station=Pembroke')).text();
     expect(drv2Html).toContain('Signed Documents (1)');
     expect(drv2Html).toContain('DEMO123');
+    expect(drv2Html).toContain('TG01');
 
     // 8. Fleet van + Sunday mileage chronological check + oil change
     const fleetFd = new FormData();
@@ -474,6 +475,7 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(fleetHtml).toContain('/fleet/1/registration?preview=1');
     expect(fleetHtml).toContain('/drivers/2/registration/approved?preview=1');
     expect(fleetHtml).toContain('Click to view photo');
+    expect(fleetHtml).toContain('TG01');
 
     // Inline registration image previews return image MIME + inline disposition
     const fleetImgPreview = await admin.request('/fleet/1/registration?preview=1');
@@ -857,6 +859,81 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
       },
     });
     expect((await sup.request('/')).status).toBe(302);
+
+    // Own-van driver appears with TG01 in Dispatch WhatsApp list, duplicate initials get TG02, and Quit/Delete removes from Fleet
+    await admin.request('/drivers/2/quick', {
+      method: 'POST',
+      form: { status: 'Active', insurance: 'Added' },
+    });
+    await admin.request('/dispatch', {
+      method: 'POST',
+      form: {
+        day: tue,
+        station: 'Pembroke',
+        route: 'PEMB2299',
+        wave: 'Wave 1',
+        parcels: '50',
+        duration: '3:00 hrs',
+        driver_id: '2',
+        van_id: 'own',
+      },
+    });
+    const pembDispatchOwnHtml = await (await admin.request(`/dispatch?day=${tue}&station=Pembroke`)).text();
+    expect(pembDispatchOwnHtml).toContain('2299 - Taylor Grant (T2002) - TG01');
+    expect(pembDispatchOwnHtml).toContain('TG01 · Own van');
+
+    // Second own-van driver with same TG initials gets TG02, then deleting removes TG02 from Fleet
+    await admin.request('/drivers', {
+      method: 'POST',
+      form: { name: 'Tyler Green', driver_code: 'T2099', station: 'Pembroke', status: 'Active' },
+    });
+    const invTg2Res = await admin.request('/drivers/5/invite', {
+      method: 'POST',
+      form: { contract_1: 'yes' },
+    });
+    const invTg2Path = (await invTg2Res.text()).match(/http:\/\/example\.com(\/onboard\/[A-Za-z0-9_-]{32,64})/)![1];
+    await driverClient.request(`${invTg2Path}/identity`, {
+      method: 'POST',
+      form: { name: 'Tyler Green', driver_code: 'T2099' },
+    });
+    const tg2Fd = new FormData();
+    for (const [k, v] of Object.entries({
+      name: 'Tyler Green',
+      driver_code: 'T2099',
+      street: '789 Oak Ave',
+      city: 'Pembroke',
+      province: 'ON',
+      postal: 'K8A 1A1',
+      phone: '6135550199',
+      email: 'tyler@example.test',
+      vehicle_choice: 'own',
+      van_make: 'Ram',
+      van_model: 'ProMaster',
+      van_year: '2024',
+      plate: 'TG02PLT',
+      work_declaration: 'accepted',
+      signature_name: 'Tyler Green',
+      signature_consent: 'accepted',
+      contract_1: 'reviewed',
+    })) {
+      tg2Fd.set(k, v);
+    }
+    tg2Fd.set('registration', new File([TINY_PNG], 'reg2.png', { type: 'image/png' }));
+    expect((await driverClient.request(invTg2Path, { method: 'POST', multipart: tg2Fd })).status).toBe(302);
+    expect((await admin.request('/drivers/5/approve', { method: 'POST' })).status).toBe(302);
+    const fleetWithTg2 = await (await admin.request('/fleet')).text();
+    expect(fleetWithTg2).toContain('TG01');
+    expect(fleetWithTg2).toContain('TG02');
+
+    // Marking Taylor Grant Quit removes TG01 from Fleet; deleting Tyler Green removes TG02 from Fleet
+    await admin.request('/drivers/2/quick', {
+      method: 'POST',
+      form: { status: 'Quit', insurance: 'Added' },
+    });
+    await admin.request('/drivers/5/delete', { method: 'POST' });
+    const fleetAfterQuitAndDel = await (await admin.request('/fleet')).text();
+    expect(fleetAfterQuitAndDel).not.toContain('TG01');
+    expect(fleetAfterQuitAndDel).not.toContain('TG02');
 
     // Verify audit log recorded SIN reveal & invoice approval
     const auditHtml = await (await admin.request('/audit')).text();

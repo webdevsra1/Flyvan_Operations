@@ -5,6 +5,7 @@ import {
   formatRatePercent,
   normalizedDriverCode,
   offsetDay,
+  ownVanInitials,
   parseCents,
   parsePercentBps,
   routeDisplayNumber,
@@ -35,6 +36,10 @@ describe('Core helpers, crypto, invoice math & Vision OCR parser', () => {
     expect(normalizedDriverCode('C999')).toBe('C999'); // <= 4 chars keeps C
     expect(routeDisplayNumber('OTTA1220')).toBe('1220');
     expect(routeDisplayNumber('PEMB2201')).toBe('2201');
+    expect(ownVanInitials('Aneesh Krishnakumar')).toBe('AK');
+    expect(ownVanInitials('Mary Jane Watson')).toBe('MW');
+    expect(ownVanInitials('Élodie Côté')).toBe('EC');
+    expect(ownVanInitials('Madonna')).toBe('MA');
   });
 
   it('encrypts and decrypts payloads with AES-256-GCM + AAD enforcement', async () => {

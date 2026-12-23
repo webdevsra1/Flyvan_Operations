@@ -1374,10 +1374,11 @@ financeRoutes.get('/reports', async (c) => {
     c.env.DB.prepare(
       `SELECT r.day, r.station, r.route, r.driver_id, r.parcels, d.name AS driver_name, d.driver_code,
               d.station AS home_station,
-              f.name AS van_name, f.ownership, rp.wave, rp.duration
+              f.name AS van_name, f.ownership, dv.van_name AS own_van_name, rp.wave, rp.duration
        FROM routes r
        JOIN drivers d ON d.id = r.driver_id
        LEFT JOIN fleet f ON f.id = r.van_id
+       LEFT JOIN driver_vehicles dv ON dv.driver_id = r.driver_id AND dv.stage = 'approved' AND dv.choice = 'own'
        LEFT JOIN route_plans rp ON rp.day = r.day AND rp.station = r.station AND rp.route = r.route
        WHERE r.day BETWEEN ? AND ?
        ORDER BY r.day, r.station, r.route`,
@@ -1385,11 +1386,12 @@ financeRoutes.get('/reports', async (c) => {
     c.env.DB.prepare(
       `SELECT e.*, src.name AS source_name, src.driver_code AS source_code, src.station AS source_home_station,
               rec.name AS recipient_name, rec.driver_code AS recipient_code, rec.station AS recipient_home_station,
-              f.name AS recipient_van_name
+              f.name AS recipient_van_name, dv.van_name AS recipient_own_van_name
        FROM route_events e
        JOIN drivers src ON src.id = e.source_driver_id
        LEFT JOIN drivers rec ON rec.id = e.recipient_id
        LEFT JOIN fleet f ON f.id = e.recipient_van_id
+       LEFT JOIN driver_vehicles dv ON dv.driver_id = e.recipient_id AND dv.stage = 'approved' AND dv.choice = 'own'
        WHERE e.day BETWEEN ? AND ?
        ORDER BY e.day, e.station, e.occurred_at, e.id`,
     ).bind(from, to),
@@ -1414,6 +1416,7 @@ financeRoutes.get('/reports', async (c) => {
     home_station: Station;
     van_name: string | null;
     ownership: string | null;
+    own_van_name: string | null;
     wave: string | null;
     duration: string | null;
   }>;
@@ -1434,6 +1437,7 @@ financeRoutes.get('/reports', async (c) => {
     recipient_code: string | null;
     recipient_home_station: Station | null;
     recipient_van_name: string | null;
+    recipient_own_van_name: string | null;
   }>;
   const reviews = reviewsRes.results as Array<{
     day: string;
@@ -1696,7 +1700,7 @@ financeRoutes.get('/reports', async (c) => {
                             routeDisplayNumber(r.route),
                             r.driver_name,
                             r.driver_code || '—',
-                            r.van_name ? `${r.van_name} (${r.ownership})` : 'Own van',
+                            r.van_name ? `${r.van_name} (${r.ownership})` : r.own_van_name ? `${r.own_van_name} (Own)` : 'Own van',
                             r.parcels,
                             handed,
                             r.parcels - handed,
@@ -1726,7 +1730,7 @@ financeRoutes.get('/reports', async (c) => {
                   formatTorontoTimestamp(e.occurred_at),
                   e.source_name,
                   e.recipient_name || '—',
-                  e.recipient_name ? e.recipient_van_name || 'Own van' : '—',
+                  e.recipient_name ? e.recipient_van_name || e.recipient_own_van_name || 'Own van' : '—',
                   e.parcels ?? '—',
                   e.details,
                 ])}

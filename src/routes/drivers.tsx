@@ -13,6 +13,7 @@ import { emailSchema } from '../lib/validation';
 import { checkRateLimit, getClientIp, stationAllowed, verifyUserPassword, type AppVariables, type AuthUser } from '../services/auth';
 import { recordAudit } from '../services/audit';
 import { sendOnboardingInviteEmail, sendSignedContractsEmail } from '../services/email';
+import { syncDriverOwnVanName } from '../services/own-vans';
 import { extractAllPagesLayoutText, needsPdfCompatRewrite, rewritePdfClassicXref } from '../services/pdf';
 import { Layout } from '../views/layout';
 import { Alert, Badge, Card, DataTable, Field, PrimaryButton, SecondaryButton } from '../views/ui';
@@ -61,6 +62,7 @@ interface VehicleRow {
   plate: string | null;
   format: string | null;
   r2_key: string | null;
+  van_name: string | null;
 }
 
 interface LicenceRow {
@@ -301,12 +303,17 @@ function DriverExpandedPanel({
             <strong>Approved Vehicle Preference: Flyvan rental requested</strong>
           ) : (
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span>
-                <strong>Driver&apos;s Own Van:</strong>{' '}
-                {[bundle.approvedVehicle.year, bundle.approvedVehicle.make, bundle.approvedVehicle.model]
-                  .filter(Boolean)
-                  .join(' ')}{' '}
-                · Plate <span class="font-mono font-semibold">{bundle.approvedVehicle.plate}</span>
+              <span class="flex flex-wrap items-center gap-1.5">
+                <strong>Driver&apos;s Own Van:</strong>
+                {bundle.approvedVehicle.van_name && (
+                  <Badge text={bundle.approvedVehicle.van_name} tone="purple" />
+                )}
+                <span>
+                  {[bundle.approvedVehicle.year, bundle.approvedVehicle.make, bundle.approvedVehicle.model]
+                    .filter(Boolean)
+                    .join(' ')}{' '}
+                  · Plate <span class="font-mono font-semibold">{bundle.approvedVehicle.plate}</span>
+                </span>
               </span>
               {bundle.approvedVehicle.r2_key && (
                 <div class="mt-3 flex flex-wrap items-center gap-3">
@@ -1337,6 +1344,8 @@ driverRoutes.post('/drivers/:id', async (c) => {
     .bind(name, driverCode, station, status, address, phone, email, contract, insurance, new Date().toISOString(), id)
     .run();
 
+  await syncDriverOwnVanName(c.env.DB, id, name, status);
+
   await recordAudit({
     db: c.env.DB,
     actorUserId: user.id,
@@ -1357,9 +1366,9 @@ driverRoutes.post('/drivers/:id/quick', async (c) => {
   if (!user) return c.redirect('/login');
 
   const id = Number(c.req.param('id'));
-  const driver = await c.env.DB.prepare('SELECT station FROM drivers WHERE id = ?')
+  const driver = await c.env.DB.prepare('SELECT name, station FROM drivers WHERE id = ?')
     .bind(id)
-    .first<{ station: Station }>();
+    .first<{ name: string; station: Station }>();
   if (!driver || !stationAllowed(user, driver.station)) {
     return c.text('Driver unavailable.', 404);
   }
@@ -1378,6 +1387,8 @@ driverRoutes.post('/drivers/:id/quick', async (c) => {
   await c.env.DB.prepare('UPDATE drivers SET status = ?, insurance = ?, updated_at = ? WHERE id = ?')
     .bind(status, insurance, new Date().toISOString(), id)
     .run();
+
+  await syncDriverOwnVanName(c.env.DB, id, driver.name, status);
 
   return c.redirect('/drivers?success=' + encodeURIComponent('Driver status updated.'));
 });
@@ -1846,6 +1857,8 @@ driverRoutes.post('/drivers/:id/approve', async (c) => {
 
   statements.push(c.env.DB.prepare('DELETE FROM submissions WHERE driver_id = ?').bind(id));
   await c.env.DB.batch(statements);
+
+  await syncDriverOwnVanName(c.env.DB, id, update.name, driver.status);
 
   if (keysToDelete.length > 0) {
     await Promise.all(keysToDelete.map((k) => c.env.FILES.delete(k).catch(() => {})));

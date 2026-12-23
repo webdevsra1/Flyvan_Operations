@@ -158,3 +158,23 @@ export function normalizedDriverCode(value: string | null | undefined): string {
 export function routeDisplayNumber(route: string): string {
   return route.replace(/^(?:OTTA|PEMB)(?=\d+$)/i, '');
 }
+
+export function ownVanInitials(name: string | null | undefined): string {
+  const ascii = String(name ?? '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  const words = ascii
+    .split(/\s+/)
+    .map((w) => w.replace(/[^A-Za-z0-9]/g, ''))
+    .filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase();
+  }
+  if (words.length === 1) {
+    const single = words[0];
+    return (single.length >= 2 ? single.slice(0, 2) : `${single}V`).toUpperCase();
+  }
+  return 'OV';
+}
+

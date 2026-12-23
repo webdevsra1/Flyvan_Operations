@@ -55,6 +55,8 @@ interface OwnedVanRow {
   phone: string;
   email: string;
   station: Station;
+  status: string;
+  van_name: string | null;
   make: string | null;
   model: string | null;
   year: number | null;
@@ -76,20 +78,20 @@ fleetRoutes.get('/fleet', async (c) => {
       : c.env.DB.prepare('SELECT * FROM fleet WHERE station = ? ORDER BY name').bind(user.station),
     user.isAdmin
       ? c.env.DB.prepare(
-          `SELECT d.id AS driver_id, d.name, d.driver_code, d.phone, d.email, d.station,
-                  dv.make, dv.model, dv.year, dv.plate, dv.format, dv.r2_key
+          `SELECT d.id AS driver_id, d.name, d.driver_code, d.phone, d.email, d.station, d.status,
+                  dv.van_name, dv.make, dv.model, dv.year, dv.plate, dv.format, dv.r2_key
            FROM driver_vehicles dv
            JOIN drivers d ON d.id = dv.driver_id
-           WHERE dv.stage = 'approved' AND dv.choice = 'own'
-           ORDER BY d.station, d.name`,
+           WHERE dv.stage = 'approved' AND dv.choice = 'own' AND d.status != 'Quit'
+           ORDER BY d.station, COALESCE(dv.van_name, d.name), d.name`,
         )
       : c.env.DB.prepare(
-          `SELECT d.id AS driver_id, d.name, d.driver_code, d.phone, d.email, d.station,
-                  dv.make, dv.model, dv.year, dv.plate, dv.format, dv.r2_key
+          `SELECT d.id AS driver_id, d.name, d.driver_code, d.phone, d.email, d.station, d.status,
+                  dv.van_name, dv.make, dv.model, dv.year, dv.plate, dv.format, dv.r2_key
            FROM driver_vehicles dv
            JOIN drivers d ON d.id = dv.driver_id
-           WHERE dv.stage = 'approved' AND dv.choice = 'own' AND d.station = ?
-           ORDER BY d.name`,
+           WHERE dv.stage = 'approved' AND dv.choice = 'own' AND d.status != 'Quit' AND d.station = ?
+           ORDER BY COALESCE(dv.van_name, d.name), d.name`,
         ).bind(user.station),
     user.isAdmin
       ? c.env.DB.prepare(
@@ -214,6 +216,12 @@ fleetRoutes.get('/fleet', async (c) => {
       : statusFilter === 'inactive'
         ? vanDetails.filter((item) => item.van.active === 0)
         : vanDetails;
+  const visibleOwnedVans =
+    statusFilter === 'active'
+      ? ownedVans.filter((d) => d.status !== 'Inactive')
+      : statusFilter === 'inactive'
+        ? ownedVans.filter((d) => d.status === 'Inactive')
+        : ownedVans;
 
   return c.html(
     <Layout
@@ -338,7 +346,7 @@ fleetRoutes.get('/fleet', async (c) => {
             </div>
           )}
           <p class="mt-2.5 text-xs text-slate-500">
-            Showing <strong data-filter-count="fleet">{visibleVans.length + ownedVans.length}</strong> vehicle(s) across fleet &amp; driver-owned vans.
+            Showing <strong data-filter-count="fleet">{visibleVans.length + visibleOwnedVans.length}</strong> vehicle(s) across fleet &amp; driver-owned vans.
           </p>
         </Card>
       )}
@@ -598,14 +606,15 @@ fleetRoutes.get('/fleet', async (c) => {
       </div>
 
       <Card
-        title={`Driver-Owned Vans (${ownedVans.length})`}
-        subtitle="Approved from driver onboarding records. Click any row to preview the registration photo and vehicle details."
+        title={`Driver-Owned Vans (${visibleOwnedVans.length})`}
+        subtitle="Approved from driver onboarding records (auto-named from driver initials, e.g. AK01). Removed automatically if a driver quits or is deleted."
       >
-        {ownedVans.length === 0 ? (
+        {visibleOwnedVans.length === 0 ? (
           <p class="text-sm text-slate-500">No approved driver-owned vans yet.</p>
         ) : (
           <div class="overflow-hidden rounded-xl border border-slate-200">
-            <div class="hidden grid-cols-[minmax(140px,1.4fr)_minmax(90px,0.8fr)_minmax(150px,1.5fr)_minmax(100px,0.9fr)_minmax(130px,1fr)] gap-3 bg-slate-50 px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 md:grid">
+            <div class="hidden grid-cols-[minmax(95px,0.85fr)_minmax(140px,1.35fr)_minmax(90px,0.8fr)_minmax(150px,1.4fr)_minmax(100px,0.9fr)_minmax(130px,1fr)] gap-3 bg-slate-50 px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 md:grid">
+              <span>Van</span>
               <span>Driver</span>
               <span>Station</span>
               <span>Vehicle</span>
@@ -613,7 +622,7 @@ fleetRoutes.get('/fleet', async (c) => {
               <span>Registration</span>
             </div>
             <div class="divide-y divide-slate-200 bg-white">
-              {ownedVans.map((d) => {
+              {visibleOwnedVans.map((d) => {
                 const vehicleLabel = [d.year, d.make, d.model].filter(Boolean).join(' ') || '—';
                 const canPreview = Boolean(d.r2_key && d.format && ['jpg', 'png', 'heic'].includes(d.format));
                 const isHeic = d.format === 'heic';
@@ -621,10 +630,15 @@ fleetRoutes.get('/fleet', async (c) => {
                   <details
                     data-filter-item="fleet"
                     data-station={d.station.toLowerCase()}
-                    data-search={`${d.name} ${d.driver_code} ${d.station} ${vehicleLabel} ${d.plate ?? ''}`.toLowerCase()}
+                    data-search={`${d.van_name ?? ''} own ${d.name} ${d.driver_code} ${d.station} ${vehicleLabel} ${d.plate ?? ''}`.toLowerCase()}
                     class="group"
                   >
-                    <summary class="grid cursor-pointer grid-cols-1 gap-x-3 gap-y-1.5 px-4 py-3 text-sm transition hover:bg-slate-50/70 sm:grid-cols-2 md:grid-cols-[minmax(140px,1.4fr)_minmax(90px,0.8fr)_minmax(150px,1.5fr)_minmax(100px,0.9fr)_minmax(130px,1fr)] md:items-center">
+                    <summary class="grid cursor-pointer grid-cols-1 gap-x-3 gap-y-1.5 px-4 py-3 text-sm transition hover:bg-slate-50/70 sm:grid-cols-2 md:grid-cols-[minmax(95px,0.85fr)_minmax(140px,1.35fr)_minmax(90px,0.8fr)_minmax(150px,1.4fr)_minmax(100px,0.9fr)_minmax(130px,1fr)] md:items-center">
+                      <span class="flex flex-wrap items-center gap-1.5">
+                        <span class="font-mono font-bold text-brand-700">{d.van_name || 'Own Van'}</span>
+                        <Badge text="Own" tone="slate" />
+                        {d.status === 'Inactive' && <Badge text="Inactive" tone="red" />}
+                      </span>
                       <span class="font-semibold text-slate-900 group-open:text-brand-700">{d.name}</span>
                       <span class="text-slate-700">{d.station}</span>
                       <span class="text-slate-800">{vehicleLabel}</span>
@@ -669,6 +683,13 @@ fleetRoutes.get('/fleet', async (c) => {
 
                         <div class="min-w-0 flex-1 space-y-4">
                           <dl class="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+                            <div>
+                              <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Van Name</dt>
+                              <dd class="mt-0.5 flex items-center gap-2 font-mono font-bold text-brand-700">
+                                <span>{d.van_name || 'Own Van'}</span>
+                                <Badge text="Own" tone="slate" />
+                              </dd>
+                            </div>
                             <div>
                               <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Driver</dt>
                               <dd class="mt-0.5 font-semibold text-slate-900">

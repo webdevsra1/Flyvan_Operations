@@ -666,4 +666,19 @@
     eventKind.addEventListener('change', syncEventKind);
     syncEventKind();
   }
+
+  // Sync "Own van" option label on Dispatch forms with selected driver's auto-named own van (e.g. AK01)
+  for (const driverSelect of document.querySelectorAll('select[data-own-van-driver]')) {
+    const form = driverSelect.closest('form');
+    const vanSelect = form?.querySelector('select[data-own-van-select]');
+    const ownOption = vanSelect?.querySelector('option[value="own"]');
+    if (!ownOption) continue;
+    const syncOwnVanLabel = () => {
+      const selected = driverSelect.selectedOptions?.[0];
+      const ownCode = selected?.getAttribute('data-own-van') || '';
+      ownOption.textContent = ownCode ? `${ownCode} · Own van` : 'Own van';
+    };
+    driverSelect.addEventListener('change', syncOwnVanLabel);
+    syncOwnVanLabel();
+  }
 })();

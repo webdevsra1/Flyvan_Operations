@@ -1,4 +1,5 @@
 import migrationSql from '../../migrations/0001_initial.sql';
+import { syncDriverOwnVanName } from './own-vans';
 
 function splitStatements(sql: string): string[] {
   return sql
@@ -27,15 +28,17 @@ export async function ensureSchema(db: D1Database): Promise<void> {
       await db.batch(statements.map((stmt) => db.prepare(stmt)));
     }
 
-    // Idempotently keep existing databases aligned with fleet.active, drivers.contracts_emailed_at, and lookup indexes
-    const [fleetCols, driverCols] = await db.batch([
+    // Idempotently keep existing databases aligned with fleet.active, drivers.contracts_emailed_at, driver_vehicles.van_name, and lookup indexes
+    const [fleetCols, driverCols, vehicleCols] = await db.batch([
       db.prepare('PRAGMA table_info(fleet)'),
       db.prepare('PRAGMA table_info(drivers)'),
+      db.prepare('PRAGMA table_info(driver_vehicles)'),
     ]);
     const hasActive = (fleetCols.results as { name: string }[]).some((col) => col.name === 'active');
     const hasContractsEmailed = (driverCols.results as { name: string }[]).some(
       (col) => col.name === 'contracts_emailed_at',
     );
+    const hasVanName = (vehicleCols.results as { name: string }[]).some((col) => col.name === 'van_name');
     const upgrades: D1PreparedStatement[] = [];
     if (!hasActive) {
       upgrades.push(db.prepare('ALTER TABLE fleet ADD COLUMN active INTEGER NOT NULL DEFAULT 1'));
@@ -43,9 +46,38 @@ export async function ensureSchema(db: D1Database): Promise<void> {
     if (!hasContractsEmailed) {
       upgrades.push(db.prepare('ALTER TABLE drivers ADD COLUMN contracts_emailed_at TEXT'));
     }
+    if (!hasVanName) {
+      upgrades.push(db.prepare('ALTER TABLE driver_vehicles ADD COLUMN van_name TEXT'));
+    }
     upgrades.push(db.prepare('CREATE INDEX IF NOT EXISTS idx_routes_day_driver ON routes(day, driver_id)'));
     upgrades.push(db.prepare('CREATE INDEX IF NOT EXISTS idx_availability_day_driver ON availability(day, driver_id)'));
     await db.batch(upgrades);
+
+    // Backfill van_name for any existing approved own-van drivers and clear Quit drivers
+    await db.prepare(
+      `UPDATE driver_vehicles
+       SET van_name = NULL
+       WHERE stage = 'approved' AND choice = 'own' AND van_name IS NOT NULL
+         AND driver_id IN (SELECT id FROM drivers WHERE status = 'Quit')`,
+    ).run();
+
+    const missingOwnVans = (
+      await db
+        .prepare(
+          `SELECT d.id, d.name, d.status
+           FROM driver_vehicles dv
+           JOIN drivers d ON d.id = dv.driver_id
+           WHERE dv.stage = 'approved'
+             AND dv.choice = 'own'
+             AND d.status != 'Quit'
+             AND (dv.van_name IS NULL OR TRIM(dv.van_name) = '')
+           ORDER BY d.id ASC`,
+        )
+        .all<{ id: number; name: string; status: string }>()
+    ).results;
+    for (const row of missingOwnVans) {
+      await syncDriverOwnVanName(db, row.id, row.name, row.status);
+    }
   })().catch((err) => {
     schemaReadyCache.delete(db);
     throw err;

@@ -51,6 +51,7 @@ interface AssignedRouteRow {
   driver_name: string;
   driver_code: string;
   van_name: string | null;
+  own_van_name: string | null;
 }
 
 interface RouteEventRow {
@@ -68,6 +69,7 @@ interface RouteEventRow {
   source_name: string;
   recipient_name: string | null;
   recipient_van_name: string | null;
+  recipient_own_van_name: string | null;
 }
 
 function resolveCurrentReviewsFromRows(
@@ -198,9 +200,11 @@ dispatchRoutes.get('/dispatch', async (c) => {
   ] = await c.env.DB.batch([
     c.env.DB.prepare('SELECT id, name, ownership FROM fleet WHERE station = ? AND active = 1 ORDER BY name').bind(station),
     c.env.DB.prepare(
-      `SELECT d.id, d.name, d.driver_code, d.station AS home_station, COALESCE(a.status, 'Unconfirmed') AS availability
+      `SELECT d.id, d.name, d.driver_code, d.station AS home_station, COALESCE(a.status, 'Unconfirmed') AS availability,
+              dv.van_name AS own_van_name
        FROM drivers d
        LEFT JOIN availability a ON a.driver_id = d.id AND a.day = ? AND a.station = ?
+       LEFT JOIN driver_vehicles dv ON dv.driver_id = d.id AND dv.stage = 'approved' AND dv.choice = 'own'
        WHERE d.status = 'Active'
          AND (d.station = ? OR a.status = 'Available')
        ORDER BY d.name`,
@@ -212,19 +216,22 @@ dispatchRoutes.get('/dispatch', async (c) => {
       'SELECT driver_id, station, route FROM routes WHERE day = ? AND station != ?',
     ).bind(date, station),
     c.env.DB.prepare(
-      `SELECT r.*, d.name AS driver_name, d.driver_code, f.name AS van_name
+      `SELECT r.*, d.name AS driver_name, d.driver_code, f.name AS van_name, dv.van_name AS own_van_name
        FROM routes r
        JOIN drivers d ON d.id = r.driver_id
        LEFT JOIN fleet f ON f.id = r.van_id
+       LEFT JOIN driver_vehicles dv ON dv.driver_id = r.driver_id AND dv.stage = 'approved' AND dv.choice = 'own'
        WHERE r.day = ? AND r.station = ?
        ORDER BY r.route`,
     ).bind(date, station),
     c.env.DB.prepare(
-      `SELECT e.*, src.name AS source_name, rec.name AS recipient_name, f.name AS recipient_van_name
+      `SELECT e.*, src.name AS source_name, rec.name AS recipient_name, f.name AS recipient_van_name,
+              dv.van_name AS recipient_own_van_name
        FROM route_events e
        JOIN drivers src ON src.id = e.source_driver_id
        LEFT JOIN drivers rec ON rec.id = e.recipient_id
        LEFT JOIN fleet f ON f.id = e.recipient_van_id
+       LEFT JOIN driver_vehicles dv ON dv.driver_id = e.recipient_id AND dv.stage = 'approved' AND dv.choice = 'own'
        WHERE e.day = ? AND e.station = ?
        ORDER BY e.occurred_at, e.id`,
     ).bind(date, station),
@@ -235,7 +242,14 @@ dispatchRoutes.get('/dispatch', async (c) => {
   ]);
 
   const vansRows = vansRes.results as { id: number; name: string; ownership: string }[];
-  const activeDriverRows = driversRes.results as { id: number; name: string; driver_code: string; home_station: Station; availability: string }[];
+  const activeDriverRows = driversRes.results as {
+    id: number;
+    name: string;
+    driver_code: string;
+    home_station: Station;
+    availability: string;
+    own_van_name: string | null;
+  }[];
   const otherAvailRows = otherAvailRes.results as { driver_id: number; station: Station }[];
   const otherRouteRows = otherRoutesRes.results as { driver_id: number; station: Station; route: string }[];
   const assignedRows = assignedRes.results as AssignedRouteRow[];
@@ -256,8 +270,10 @@ dispatchRoutes.get('/dispatch', async (c) => {
     driver_code: string;
     home_station: Station;
     availability: string;
+    own_van_name: string | null;
   }) => {
     const codePart = d.driver_code ? ` (${d.driver_code})` : '';
+    const vanPart = d.own_van_name ? ` · ${d.own_van_name}` : '';
     const originPart = d.home_station !== station ? ` · from ${d.home_station}` : '';
     const otherRoute = otherRouteByDriver.get(d.id);
     const otherAvail = otherAvailByDriver.get(d.id);
@@ -266,7 +282,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
       : otherAvail
         ? ` · Booked at ${otherAvail}`
         : '';
-    return `${d.name}${codePart} · ${d.availability}${originPart}${conflictPart}`;
+    return `${d.name}${codePart} · ${d.availability}${vanPart}${originPart}${conflictPart}`;
   };
 
   const plans = [...planRows];
@@ -294,7 +310,9 @@ dispatchRoutes.get('/dispatch', async (c) => {
   const clientRows = assignedRows.map(
     (r) => `${routeDisplayNumber(r.route)} - ${r.driver_name} (${r.driver_code || 'ID not entered'})`,
   );
-  const driverRows = assignedRows.map((r, i) => `${clientRows[i]} - ${r.van_name ?? 'Own Van'}`);
+  const driverRows = assignedRows.map(
+    (r, i) => `${clientRows[i]} - ${r.van_name ?? r.own_van_name ?? 'Own Van'}`,
+  );
 
   const error = c.req.query('error');
   const success = c.req.query('success');
@@ -416,15 +434,17 @@ dispatchRoutes.get('/dispatch', async (c) => {
             {ready ? (
               <>
                 <Field label="Driver" className="sm:col-span-2">
-                  <select name="driver_id">
-                    <option value="unassigned">Unassigned</option>
+                  <select name="driver_id" data-own-van-driver>
+                    <option value="unassigned" data-own-van="">Unassigned</option>
                     {activeDriverRows.map((d) => (
-                      <option value={String(d.id)}>{driverOptionLabel(d)}</option>
+                      <option value={String(d.id)} data-own-van={d.own_van_name ?? ''}>
+                        {driverOptionLabel(d)}
+                      </option>
                     ))}
                   </select>
                 </Field>
                 <Field label="Vehicle" className="sm:col-span-2">
-                  <select name="van_id">
+                  <select name="van_id" data-own-van-select>
                     <option value="own">Own van</option>
                     {vansRows.map((v) => (
                       <option value={String(v.id)}>
@@ -517,7 +537,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
                   plan.wave,
                   assignment?.driver_name ?? 'unassigned',
                   assignment?.driver_code ?? '',
-                  assignment?.van_name ?? 'own van',
+                  assignment?.van_name ?? assignment?.own_van_name ?? 'own van',
                 ]
                   .join(' ')
                   .toLowerCase();
@@ -540,7 +560,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
                     </div>
                     <div class="flex items-center gap-2">
                       <Badge
-                        text={assignment ? `${assignment.driver_name} · ${assignment.van_name ?? 'Own Van'}` : 'Unassigned'}
+                        text={assignment ? `${assignment.driver_name} · ${assignment.van_name ?? assignment.own_van_name ?? 'Own Van'}` : 'Unassigned'}
                         tone={assignment ? 'green' : 'slate'}
                       />
                     </div>
@@ -552,23 +572,25 @@ dispatchRoutes.get('/dispatch', async (c) => {
                       <input type="hidden" name="station" value={station} />
                       <input type="hidden" name="original_route" value={plan.route} />
                       <Field label="Driver" className="sm:col-span-2">
-                        <select name="driver_id">
-                          <option value="unassigned" selected={!assignment}>Unassigned</option>
+                        <select name="driver_id" data-own-van-driver>
+                          <option value="unassigned" data-own-van="" selected={!assignment}>Unassigned</option>
                           {activeDriverRows.map((d) => (
-                            <option value={String(d.id)} selected={assignment?.driver_id === d.id}>
+                            <option value={String(d.id)} data-own-van={d.own_van_name ?? ''} selected={assignment?.driver_id === d.id}>
                               {driverOptionLabel(d)}
                             </option>
                           ))}
                           {assignment && !activeDriverRows.some((d) => d.id === assignment.driver_id) && (
-                            <option value={String(assignment.driver_id)} selected>
+                            <option value={String(assignment.driver_id)} data-own-van={assignment.own_van_name ?? ''} selected>
                               {assignment.driver_name} (inactive)
                             </option>
                           )}
                         </select>
                       </Field>
                       <Field label="Vehicle" className="sm:col-span-2">
-                        <select name="van_id">
-                          <option value="own" selected={!assignment?.van_id}>Own van</option>
+                        <select name="van_id" data-own-van-select>
+                          <option value="own" selected={!assignment?.van_id}>
+                            {assignment?.own_van_name ? `${assignment.own_van_name} · Own van` : 'Own van'}
+                          </option>
                           {vansRows.map((v) => (
                             <option value={String(v.id)} selected={assignment?.van_id === v.id}>
                               {v.name} · {v.ownership}
@@ -660,7 +682,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
                 <p class="mt-1 text-slate-800">
                   {e.source_name}
                   {e.kind === 'Split'
-                    ? ` → ${e.recipient_name} · ${e.parcels} parcels · ${e.recipient_van_name ?? 'Own van'}`
+                    ? ` → ${e.recipient_name} · ${e.parcels} parcels · ${e.recipient_van_name ?? e.recipient_own_van_name ?? 'Own van'}`
                     : ''}
                 </p>
                 <p class="text-xs text-slate-600">{e.details}</p>
@@ -692,18 +714,19 @@ dispatchRoutes.get('/dispatch', async (c) => {
 
             <div id="dispatch-split-fields" class="hidden grid gap-3 sm:col-span-2 lg:col-span-3 sm:grid-cols-3">
               <Field label="Receiving Driver">
-                <select name="recipient_id">
-                  <option value="">Select receiving driver</option>
+                <select name="recipient_id" data-own-van-driver>
+                  <option value="" data-own-van="">Select receiving driver</option>
                   {activeDriverRows.map((d) => (
-                    <option value={String(d.id)}>
+                    <option value={String(d.id)} data-own-van={d.own_van_name ?? ''}>
                       {d.name}
+                      {d.own_van_name ? ` · ${d.own_van_name}` : ''}
                       {d.home_station !== station ? ` · from ${d.home_station}` : ''}
                     </option>
                   ))}
                 </select>
               </Field>
               <Field label="Receiving Vehicle">
-                <select name="recipient_van_id">
+                <select name="recipient_van_id" data-own-van-select>
                   <option value="own">Own van</option>
                   {vansRows.map((v) => (
                     <option value={String(v.id)}>{v.name} · {v.ownership}</option>
