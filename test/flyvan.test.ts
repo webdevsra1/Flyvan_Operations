@@ -498,7 +498,28 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(fleetHtml).toContain('Open Full Image');
     expect(fleetHtml).toContain('TG01');
 
-    // Inline registration image previews return image MIME + inline disposition
+    // Inline registration image previews return image MIME + inline disposition & CSP allows blob HEIC decoding
+    const fleetPageRes = await admin.request('/fleet');
+    const csp = fleetPageRes.headers.get('content-security-policy') ?? '';
+    expect(csp).toContain("img-src 'self' data: blob:");
+    expect(csp).toContain("worker-src 'self' blob:");
+
+    const heicBytes = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63, 0, 0, 0, 0]);
+    const heicVanFd = new FormData();
+    heicVanFd.set('name', 'Ottawa HEIC Van');
+    heicVanFd.set('station', 'Ottawa');
+    heicVanFd.set('ownership', 'Rental');
+    heicVanFd.set('vehicle_type', 'Mini');
+    heicVanFd.set('year', '2025');
+    heicVanFd.set('make', 'Dodge');
+    heicVanFd.set('model', 'Caravan');
+    heicVanFd.set('plate', 'HEIC01');
+    heicVanFd.set('registration', new File([heicBytes], 'photo.heic', { type: 'image/heic' }));
+    expect((await admin.request('/fleet', { method: 'POST', multipart: heicVanFd })).status).toBe(302);
+    const fleetAfterHeic = await (await admin.request('/fleet')).text();
+    expect(fleetAfterHeic).toContain('data-heic-open="1"');
+    expect(fleetAfterHeic).toContain('data-heic-preview');
+
     const fleetImgPreview = await admin.request('/fleet/1/registration?preview=1');
     expect(fleetImgPreview.status).toBe(200);
     expect(fleetImgPreview.headers.get('content-type')).toBe('image/png');

@@ -441,31 +441,135 @@
     });
   }
 
-  // Graceful fallback for existing HEIC/HEIF preview images in browsers that cannot decode HEIC inline (e.g. Chrome/Windows).
-  for (const img of document.querySelectorAll('img[data-heic-preview]')) {
-    const showFallback = () => {
-      const target = img.closest('a') || img;
-      target.classList.add('hidden');
-      const fallback = target.parentElement?.querySelector('[data-heic-fallback]');
-      if (fallback) fallback.classList.remove('hidden');
-    };
-    img.addEventListener('error', showFallback, { once: true });
-    if (img.complete && img.naturalWidth === 0) showFallback();
+  // Lazy-load self-hosted CSP-safe HEIC decoder (/vendor/heic-to.min.js) only when HEIC decoding is needed.
+  let heicToModulePromise = null;
+  function loadHeicTo() {
+    if (!heicToModulePromise) {
+      heicToModulePromise = import('/vendor/heic-to.min.js');
+    }
+    return heicToModulePromise;
   }
 
-  // Client-side image optimization & HEIC/HEIF -> JPEG conversion before upload.
-  // Converts HEIC/HEIF on browsers that can decode them (iOS/macOS Safari, WhatsApp iOS)
-  // so photos preview everywhere, and compresses large JPEG/PNG phone photos (> 600 KB).
+  // Convert stored HEIC/HEIF preview URLs into JPEG blob URLs on the client (caches per URL).
+  const convertedHeicUrlCache = new Map();
+  function fetchAndConvertHeicUrl(previewUrl) {
+    if (!previewUrl) return Promise.reject(new Error('Missing preview URL'));
+    const key = new URL(previewUrl, window.location.origin).pathname + new URL(previewUrl, window.location.origin).search;
+    if (convertedHeicUrlCache.has(key)) return convertedHeicUrlCache.get(key);
+    const task = (async () => {
+      const res = await fetch(previewUrl, { credentials: 'same-origin' });
+      if (!res.ok) throw new Error(`Preview fetch failed: ${res.status}`);
+      const blob = await res.blob();
+      const { heicTo } = await loadHeicTo();
+      const jpegBlob = await heicTo({ blob, type: 'image/jpeg', quality: 0.88 });
+      return URL.createObjectURL(jpegBlob);
+    })();
+    convertedHeicUrlCache.set(key, task);
+    return task;
+  }
+
+  function updateHeicLinksForPreview(rawHref, jpegBlobUrl) {
+    const abs = new URL(rawHref, window.location.origin).href;
+    for (const link of document.querySelectorAll('a[data-heic-open]')) {
+      const orig = link.getAttribute('data-heic-orig-href') || link.getAttribute('href') || '';
+      if (orig && new URL(orig, window.location.origin).href === abs) {
+        link.setAttribute('data-heic-orig-href', orig);
+        link.setAttribute('href', jpegBlobUrl);
+      }
+    }
+  }
+
+  async function convertHeicPreviewImg(img) {
+    if (!img || img.dataset.heicConverting === '1' || img.dataset.heicConverted === '1') return;
+    const rawSrc = img.getAttribute('data-heic-orig-src') || img.getAttribute('src') || '';
+    if (!rawSrc || rawSrc.startsWith('blob:')) return;
+    img.dataset.heicOrigSrc = rawSrc;
+    img.dataset.heicConverting = '1';
+    const target = img.closest('a') || img;
+    const fallback = target.parentElement?.querySelector('[data-heic-fallback]');
+    if (fallback) {
+      fallback.textContent = 'Converting HEIC preview to JPEG...';
+      fallback.classList.remove('hidden');
+    }
+    try {
+      const jpegBlobUrl = await fetchAndConvertHeicUrl(rawSrc);
+      img.dataset.heicConverted = '1';
+      img.src = jpegBlobUrl;
+      target.classList.remove('hidden');
+      if (fallback) fallback.classList.add('hidden');
+      updateHeicLinksForPreview(rawSrc, jpegBlobUrl);
+    } catch {
+      target.classList.add('hidden');
+      if (fallback) {
+        fallback.textContent = 'HEIC photo could not be decoded inline. Use Download to view.';
+        fallback.classList.remove('hidden');
+      }
+    } finally {
+      img.dataset.heicConverting = '';
+    }
+  }
+
+  // Convert stored HEIC preview images inline when the browser cannot decode HEIC natively (Chrome/Edge/Firefox)
+  // or when a lazy image inside <details> is opened.
+  for (const img of document.querySelectorAll('img[data-heic-preview]')) {
+    img.addEventListener('error', () => {
+      void convertHeicPreviewImg(img);
+    });
+    if (img.complete && img.naturalWidth === 0) {
+      void convertHeicPreviewImg(img);
+    }
+  }
+
+  // Intercept "Open Image" clicks on HEIC files so clicking opens a converted JPEG instead of downloading .heic
+  for (const link of document.querySelectorAll('a[data-heic-open]')) {
+    link.addEventListener('click', async (e) => {
+      const href = link.getAttribute('href') || '';
+      if (!href || href.startsWith('blob:')) return;
+      e.preventDefault();
+      const prevText = link.textContent;
+      if (link.children.length === 0) link.textContent = 'Opening JPEG...';
+      try {
+        const jpegBlobUrl = await fetchAndConvertHeicUrl(href);
+        updateHeicLinksForPreview(href, jpegBlobUrl);
+        window.open(jpegBlobUrl, '_blank', 'noopener');
+      } catch {
+        window.location.href = href.replace(/[?&]preview=1/, '');
+      } finally {
+        if (link.children.length === 0) link.textContent = prevText;
+      }
+    });
+  }
+
+  // Client-side image optimization & universal HEIC/HEIF/PNG -> JPEG conversion before upload.
+  // Tries fast native browser decoding first, then falls back to self-hosted heic-to (Chrome/Edge/Firefox/Android).
   const MAX_COMPRESS_EDGE = 1600;
   const COMPRESS_THRESHOLD = 600 * 1024;
-  function isHeicFile(file) {
+  const HEIC_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1']);
+
+  function isHeicMeta(file) {
     const type = (file.type || '').toLowerCase();
     const name = (file.name || '').toLowerCase();
     return type === 'image/heic' || type === 'image/heif' || name.endsWith('.heic') || name.endsWith('.heif');
   }
-  function isOptimizableImage(file) {
+  async function detectHeicFile(file) {
+    if (isHeicMeta(file)) return true;
+    try {
+      const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+      if (head.length >= 12) {
+        const ftyp = String.fromCharCode(head[4], head[5], head[6], head[7]);
+        const brand = String.fromCharCode(head[8], head[9], head[10], head[11]);
+        if (ftyp === 'ftyp' && HEIC_BRANDS.has(brand)) return true;
+      }
+    } catch {}
+    return false;
+  }
+  async function isOptimizableImage(file) {
+    if (!file) return false;
+    if (await detectHeicFile(file)) return true;
     const type = (file.type || '').toLowerCase();
-    return isHeicFile(file) || (file.size > COMPRESS_THRESHOLD && ['image/jpeg', 'image/png'].includes(type));
+    const name = (file.name || '').toLowerCase();
+    if (type === 'image/png' || name.endsWith('.png')) return true;
+    return file.size > COMPRESS_THRESHOLD && (type === 'image/jpeg' || name.endsWith('.jpg') || name.endsWith('.jpeg'));
   }
   async function decodeImageSource(file) {
     if (typeof createImageBitmap === 'function') {
@@ -490,11 +594,23 @@
     }
   }
   async function compressImageFile(file) {
-    if (!file || !isOptimizableImage(file)) return file;
-    const forceJpeg = isHeicFile(file);
+    if (!file) return file;
+    const isHeic = await detectHeicFile(file);
+    const type = (file.type || '').toLowerCase();
+    const isPng = type === 'image/png' || (file.name || '').toLowerCase().endsWith('.png');
+    const forceJpeg = isHeic || isPng;
+    if (!forceJpeg && file.size <= COMPRESS_THRESHOLD) return file;
+
     let decoded;
     try {
-      decoded = await decodeImageSource(file);
+      try {
+        decoded = await decodeImageSource(file);
+      } catch (nativeErr) {
+        if (!isHeic) throw nativeErr;
+        const { heicTo } = await loadHeicTo();
+        const jpegBlob = await heicTo({ blob: file, type: 'image/jpeg', quality: 0.9 });
+        decoded = await decodeImageSource(jpegBlob);
+      }
       const scale = Math.min(1, MAX_COMPRESS_EDGE / Math.max(decoded.width, decoded.height));
       const targetW = Math.max(1, Math.round(decoded.width * scale));
       const targetH = Math.max(1, Math.round(decoded.height * scale));
@@ -503,16 +619,33 @@
       canvas.height = targetH;
       const ctx = canvas.getContext('2d');
       if (!ctx) return file;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetW, targetH);
       ctx.drawImage(decoded.source, 0, 0, targetW, targetH);
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
       if (!blob) return file;
       if (!forceJpeg && blob.size >= file.size) return file;
-      const outName = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+      const outName = (file.name || 'photo').replace(/\.[^.]+$/, '') + '.jpg';
       return new File([blob], outName, { type: 'image/jpeg', lastModified: Date.now() });
     } catch {
       return file;
     } finally {
       decoded?.close?.();
+    }
+  }
+
+  function setFormConverting(form, delta) {
+    if (!form) return;
+    const next = Math.max(0, Number(form.dataset.convertingCount || '0') + delta);
+    form.dataset.convertingCount = String(next);
+    for (const btn of form.querySelectorAll('button[type="submit"], input[type="submit"]')) {
+      if (next > 0) {
+        if (!btn.dataset.origDisabled) btn.dataset.origDisabled = btn.disabled ? '1' : '0';
+        btn.disabled = true;
+      } else {
+        btn.disabled = btn.dataset.origDisabled === '1';
+        delete btn.dataset.origDisabled;
+      }
     }
   }
 
@@ -527,10 +660,12 @@
         return;
       }
       const files = input.files ? Array.from(input.files) : [];
-      if (!files.some(isOptimizableImage)) {
+      const flags = await Promise.all(files.map(isOptimizableImage));
+      if (!flags.some(Boolean)) {
         return;
       }
-      const hasHeic = files.some(isHeicFile);
+      const heicFlags = await Promise.all(files.map(detectHeicFile));
+      const hasHeic = heicFlags.some(Boolean);
       const statusEl = input.parentElement?.querySelector('[data-compress-status]');
       const note =
         statusEl ||
@@ -542,22 +677,30 @@
           input.insertAdjacentElement('afterend', el);
           return el;
         })();
-      note.textContent = hasHeic ? 'Converting HEIC/HEIF photo to JPEG...' : 'Optimizing photo for faster upload...';
-      const origTotal = files.reduce((s, f) => s + f.size, 0);
-      const nextFiles = await Promise.all(files.map(compressImageFile));
-      if (nextFiles.every((f, idx) => f === files[idx])) {
-        note.textContent = '';
-        return;
+      note.textContent = hasHeic ? 'Converting HEIC/HEIF photo to JPEG...' : 'Converting/optimizing photo to JPEG...';
+      const parentForm = input.closest('form');
+      setFormConverting(parentForm, 1);
+      try {
+        const origTotal = files.reduce((s, f) => s + f.size, 0);
+        const nextFiles = await Promise.all(files.map(compressImageFile));
+        if (nextFiles.every((f, idx) => f === files[idx])) {
+          note.textContent = hasHeic
+            ? 'Could not convert HEIC in this browser — photo will upload as HEIC.'
+            : '';
+          return;
+        }
+        const newTotal = nextFiles.reduce((s, f) => s + f.size, 0);
+        const dt = new DataTransfer();
+        for (const f of nextFiles) dt.items.add(f);
+        input.dataset.compressed = '1';
+        input.files = dt.files;
+        note.textContent = hasHeic
+          ? `Converted to JPEG (${(origTotal / (1024 * 1024)).toFixed(1)} MB → ${(newTotal / (1024 * 1024)).toFixed(1)} MB).`
+          : `Saved as JPEG (${(origTotal / (1024 * 1024)).toFixed(1)} MB → ${(newTotal / (1024 * 1024)).toFixed(1)} MB).`;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      } finally {
+        setFormConverting(parentForm, -1);
       }
-      const newTotal = nextFiles.reduce((s, f) => s + f.size, 0);
-      const dt = new DataTransfer();
-      for (const f of nextFiles) dt.items.add(f);
-      input.dataset.compressed = '1';
-      input.files = dt.files;
-      note.textContent = hasHeic
-        ? `Converted to JPEG (${(origTotal / (1024 * 1024)).toFixed(1)} MB → ${(newTotal / (1024 * 1024)).toFixed(1)} MB).`
-        : `Photo optimized (${(origTotal / (1024 * 1024)).toFixed(1)} MB → ${(newTotal / (1024 * 1024)).toFixed(1)} MB).`;
-      input.dispatchEvent(new Event('change', { bubbles: true }));
     });
   }
 

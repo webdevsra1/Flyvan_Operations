@@ -251,16 +251,15 @@ fleetRoutes.get('/fleet', async (c) => {
         </div>
         {v.registration_r2_key && (
           <div class="flex flex-wrap gap-2">
-            {v.registration_format !== 'heic' && (
-              <a
-                href={`/fleet/${v.id}/registration?preview=1`}
-                target="_blank"
-                rel="noopener"
-                class="inline-flex h-9 items-center rounded-lg border border-brand-200 bg-brand-50 px-3 text-xs font-semibold text-brand-700 hover:bg-brand-100"
-              >
-                Open Image
-              </a>
-            )}
+            <a
+              href={`/fleet/${v.id}/registration?preview=1`}
+              target="_blank"
+              rel="noopener"
+              data-heic-open={v.registration_format === 'heic' ? '1' : undefined}
+              class="inline-flex h-9 items-center rounded-lg border border-brand-200 bg-brand-50 px-3 text-xs font-semibold text-brand-700 hover:bg-brand-100"
+            >
+              Open Image
+            </a>
             <a
               href={`/fleet/${v.id}/registration`}
               class="inline-flex h-9 items-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
@@ -278,7 +277,7 @@ fleetRoutes.get('/fleet', async (c) => {
             <div class="shrink-0">
               {v.registration_format === 'heic' ? (
                 <>
-                  <a href={`/fleet/${v.id}/registration?preview=1`} target="_blank" rel="noopener" class="block">
+                  <a href={`/fleet/${v.id}/registration?preview=1`} target="_blank" rel="noopener" data-heic-open="1" class="block">
                     <img
                       loading="lazy"
                       decoding="async"
@@ -289,7 +288,7 @@ fleetRoutes.get('/fleet', async (c) => {
                     />
                   </a>
                   <p data-heic-fallback class="hidden rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-500">
-                    HEIC photo — this browser cannot preview HEIC inline. Use Download Registration to view.
+                    Converting HEIC preview to JPEG...
                   </p>
                 </>
               ) : (
@@ -765,6 +764,7 @@ fleetRoutes.get('/fleet', async (c) => {
                                 href={`/drivers/${d.driver_id}/registration/approved?preview=1`}
                                 target="_blank"
                                 rel="noopener"
+                                data-heic-open={isHeic ? '1' : undefined}
                                 class="block overflow-hidden rounded-xl border border-slate-200 bg-white"
                               >
                                 <img
@@ -778,7 +778,7 @@ fleetRoutes.get('/fleet', async (c) => {
                               </a>
                               {isHeic && (
                                 <div data-heic-fallback class="hidden rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-500">
-                                  HEIC photo — this browser cannot preview HEIC inline. Use Download Photo below.
+                                  Converting HEIC preview to JPEG...
                                 </div>
                               )}
                             </>
@@ -838,6 +838,7 @@ fleetRoutes.get('/fleet', async (c) => {
                                 href={`/drivers/${d.driver_id}/registration/approved?preview=1`}
                                 target="_blank"
                                 rel="noopener"
+                                data-heic-open={isHeic ? '1' : undefined}
                                 class="inline-flex h-9 items-center rounded-lg bg-brand-600 px-3.5 text-xs font-semibold text-white hover:bg-brand-700"
                               >
                                 Open Full Image

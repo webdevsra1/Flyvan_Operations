@@ -37,7 +37,7 @@ app.use('*', async (c, next) => {
     'Content-Security-Policy',
     isInlinePdf
       ? "frame-ancestors 'none'"
-      : "default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      : "default-src 'none'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; worker-src 'self' blob:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   );
   if (secure) {
     c.header('Strict-Transport-Security', 'max-age=31536000');

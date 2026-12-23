@@ -262,16 +262,18 @@ function DriverExpandedPanel({
                 <div class="text-xs font-bold uppercase text-slate-700">Licence {p.side}</div>
                 {p.format === 'heic' ? (
                   <>
-                    <img
-                      loading="lazy"
-                      decoding="async"
-                      data-heic-preview
-                      alt={`Driver licence ${p.side}`}
-                      src={`${prefix}/licence/approved/${p.side}?preview=1`}
-                      class="mt-2 h-36 w-full rounded-lg bg-slate-100 object-contain"
-                    />
+                    <a href={`${prefix}/licence/approved/${p.side}?preview=1`} target="_blank" rel="noopener" data-heic-open="1" class="block">
+                      <img
+                        loading="lazy"
+                        decoding="async"
+                        data-heic-preview
+                        alt={`Driver licence ${p.side}`}
+                        src={`${prefix}/licence/approved/${p.side}?preview=1`}
+                        class="mt-2 h-36 w-full rounded-lg bg-slate-100 object-contain"
+                      />
+                    </a>
                     <p data-heic-fallback class="hidden mt-2 text-xs text-slate-500">
-                      HEIC photo — this browser cannot preview HEIC inline. Use Download below to view.
+                      Converting HEIC preview to JPEG...
                     </p>
                   </>
                 ) : (
@@ -328,7 +330,7 @@ function DriverExpandedPanel({
                         class="max-h-56 w-auto rounded-lg border border-slate-200 bg-slate-100 object-contain"
                       />
                       <span data-heic-fallback class="hidden text-xs text-slate-500">
-                        HEIC photo — this browser cannot preview HEIC inline. Use Download below to view.
+                        Converting HEIC preview to JPEG...
                       </span>
                     </>
                   ) : (
@@ -345,6 +347,7 @@ function DriverExpandedPanel({
                       href={`${prefix}/registration/approved?preview=1`}
                       target="_blank"
                       rel="noopener"
+                      data-heic-open={bundle.approvedVehicle.format === 'heic' ? '1' : undefined}
                       class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                     >
                       Open Image
@@ -467,7 +470,7 @@ function DriverExpandedPanel({
                             class="max-h-48 w-auto rounded-lg border border-amber-200 bg-slate-100 object-contain"
                           />
                           <span data-heic-fallback class="hidden text-xs text-slate-500">
-                            HEIC photo — this browser cannot preview HEIC inline. Use Download below to view.
+                            Converting HEIC preview to JPEG...
                           </span>
                         </>
                       ) : (
@@ -484,6 +487,7 @@ function DriverExpandedPanel({
                           href={`${prefix}/registration/pending?preview=1`}
                           target="_blank"
                           rel="noopener"
+                          data-heic-open={bundle.pendingVehicle.format === 'heic' ? '1' : undefined}
                           class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                         >
                           Open Image
@@ -509,16 +513,18 @@ function DriverExpandedPanel({
                   <div class="text-xs font-bold uppercase text-slate-700">Pending Licence {p.side}</div>
                   {p.format === 'heic' ? (
                     <>
-                      <img
-                        loading="lazy"
-                        decoding="async"
-                        data-heic-preview
-                        alt={`Pending licence ${p.side}`}
-                        src={`${prefix}/licence/pending/${p.side}?preview=1`}
-                        class="mt-2 h-32 w-full rounded bg-slate-100 object-contain"
-                      />
+                      <a href={`${prefix}/licence/pending/${p.side}?preview=1`} target="_blank" rel="noopener" data-heic-open="1" class="block">
+                        <img
+                          loading="lazy"
+                          decoding="async"
+                          data-heic-preview
+                          alt={`Pending licence ${p.side}`}
+                          src={`${prefix}/licence/pending/${p.side}?preview=1`}
+                          class="mt-2 h-32 w-full rounded bg-slate-100 object-contain"
+                        />
+                      </a>
                       <p data-heic-fallback class="hidden mt-2 text-xs text-slate-500">
-                        HEIC photo — this browser cannot preview HEIC inline. Use Download below to view.
+                        Converting HEIC preview to JPEG...
                       </p>
                     </>
                   ) : (
