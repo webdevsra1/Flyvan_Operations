@@ -933,7 +933,7 @@ driverRoutes.get('/drivers', async (c) => {
       </Card>
 
       <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
-        <div class="hidden gap-3 bg-brand-600 px-4 py-3 text-xs font-bold uppercase tracking-wider text-white lg:grid lg:grid-cols-[minmax(76px,0.72fr)_minmax(150px,1.45fr)_minmax(160px,1.6fr)_minmax(108px,0.85fr)_minmax(290px,2.2fr)] lg:items-center">
+        <div class="hidden gap-3 bg-brand-600 px-4 py-3 text-xs font-bold uppercase tracking-wider text-white xl:grid xl:grid-cols-[minmax(72px,0.65fr)_minmax(160px,1.4fr)_minmax(160px,1.55fr)_116px_348px] xl:items-center">
           <button type="button" data-driver-sort="id" class="inline-flex items-center gap-1 text-left uppercase tracking-wider hover:text-brand-100 cursor-pointer">
             <span>ID</span>
             <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-75">⇅</span>
@@ -950,7 +950,7 @@ driverRoutes.get('/drivers', async (c) => {
             <span>Contract</span>
             <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-75">⇅</span>
           </button>
-          <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_92px] items-center gap-2">
+          <div class="grid grid-cols-[122px_116px_94px] items-center gap-2">
             <button type="button" data-driver-sort="status" class="inline-flex items-center gap-1 text-left uppercase tracking-wider hover:text-brand-100 cursor-pointer">
               <span>Status</span>
               <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-75">⇅</span>
@@ -971,6 +971,7 @@ driverRoutes.get('/drivers', async (c) => {
               const bundle = bundles[idx];
               const missing = computeMissingFields(d, bundle);
               const hasPending = Boolean(bundle.submission);
+              const contractLabel = d.contract === 'Yes' ? 'Yes' : 'No';
               const searchBlob = [d.name, d.driver_code, d.address, d.email, d.phone, d.station, d.status]
                 .map((v) => String(v ?? '').toLowerCase())
                 .join(' ');
@@ -1007,19 +1008,19 @@ driverRoutes.get('/drivers', async (c) => {
                   data-sort-id={(d.driver_code || '').toLowerCase()}
                   data-sort-name={d.name.toLowerCase()}
                   data-sort-address={(d.address || '').toLowerCase()}
-                  data-sort-contract={d.contract.toLowerCase()}
+                  data-sort-contract={contractLabel.toLowerCase()}
                   data-sort-status={d.status.toLowerCase()}
                   data-sort-insurance={d.insurance.toLowerCase()}
                   class={`border-b border-slate-200 last:border-b-0 ${borderTone}`}
                 >
-                  <div class="grid grid-cols-1 gap-x-3 gap-y-2.5 px-4 py-3 text-sm sm:grid-cols-2 lg:grid-cols-[minmax(76px,0.72fr)_minmax(150px,1.45fr)_minmax(160px,1.6fr)_minmax(108px,0.85fr)_minmax(290px,2.2fr)] lg:items-center">
+                  <div class="grid grid-cols-1 gap-x-3 gap-y-2.5 px-4 py-3 text-sm sm:grid-cols-2 xl:grid-cols-[minmax(72px,0.65fr)_minmax(160px,1.4fr)_minmax(160px,1.55fr)_116px_348px] xl:items-center">
                     <div
                       data-driver-toggle={String(d.id)}
                       role="button"
                       tabindex={0}
-                      class="font-mono font-bold text-brand-700 cursor-pointer lg:truncate"
+                      class="font-mono font-bold text-brand-700 cursor-pointer xl:truncate"
                     >
-                      <span class="mr-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500 lg:hidden">ID</span>
+                      <span class="mr-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500 xl:hidden">ID</span>
                       {d.driver_code || '—'}
                     </div>
                     <div
@@ -1057,8 +1058,8 @@ driverRoutes.get('/drivers', async (c) => {
                       class="flex items-center cursor-pointer"
                     >
                       <Badge
-                        text={`Contract ${d.contract}`}
-                        tone={d.contract === 'Yes' ? 'green' : d.contract === 'No' ? 'red' : 'slate'}
+                        text={`Contract ${contractLabel}`}
+                        tone={contractLabel === 'Yes' ? 'green' : 'red'}
                       />
                     </div>
 
@@ -1066,10 +1067,10 @@ driverRoutes.get('/drivers', async (c) => {
                       method="post"
                       action={`/drivers/${d.id}/quick`}
                       data-driver-quick-form
-                      class="grid grid-cols-2 items-end gap-2 sm:col-span-2 lg:col-span-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_92px] lg:items-center"
+                      class="grid grid-cols-2 items-end gap-2 sm:col-span-2 xl:col-span-1 xl:grid-cols-[122px_116px_94px] xl:items-center"
                     >
                       <label class="flex flex-col gap-1">
-                        <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-600 lg:sr-only">Status</span>
+                        <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-600 xl:sr-only">Status</span>
                         <select name="status" aria-label={`Status for ${d.name}`} class={`control-sm ${statusToneClass}`}>
                           {DRIVER_STATUSES.map((s) => (
                             <option value={s} selected={d.status === s}>{s}</option>
@@ -1077,7 +1078,7 @@ driverRoutes.get('/drivers', async (c) => {
                         </select>
                       </label>
                       <label class="flex flex-col gap-1">
-                        <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-600 lg:sr-only">Insurance</span>
+                        <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-600 xl:sr-only">Insurance</span>
                         <select
                           name="insurance"
                           aria-label={`Insurance for ${d.name}`}
@@ -1088,7 +1089,7 @@ driverRoutes.get('/drivers', async (c) => {
                           ))}
                         </select>
                       </label>
-                      <div class="col-span-2 flex items-center justify-end gap-1.5 lg:col-span-1">
+                      <div class="col-span-2 flex items-center justify-end gap-1.5 xl:col-span-1">
                         <button
                           type="submit"
                           data-quick-save-btn
@@ -1390,7 +1391,7 @@ driverRoutes.post('/drivers', async (c) => {
 
   const now = new Date().toISOString();
   const res = await c.env.DB.prepare(
-    'INSERT INTO drivers (name, driver_code, station, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    "INSERT INTO drivers (name, driver_code, station, status, contract, created_at, updated_at) VALUES (?, ?, ?, ?, 'No', ?, ?)",
   )
     .bind(name, driverCode, station, status, now, now)
     .run();

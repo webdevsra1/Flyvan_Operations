@@ -6,7 +6,7 @@ export type DriverStatus = (typeof DRIVER_STATUSES)[number];
 
 export const PROVINCES = ['AB', 'BC', 'MB', 'NB', 'NL', 'NS', 'NT', 'NU', 'ON', 'PE', 'QC', 'SK', 'YT'] as const;
 
-export const CONTRACT_OUTCOMES = ['Unknown', 'Yes', 'No'] as const;
+export const CONTRACT_OUTCOMES = ['No', 'Yes'] as const;
 export const INSURANCE_CHOICES = ['Not added', 'Added'] as const;
 export const AVAILABILITY_STATUSES = ['Unconfirmed', 'Available', 'Unavailable'] as const;
 export const VEHICLE_TYPES = ['Mini', 'Cargo', 'Electric'] as const;

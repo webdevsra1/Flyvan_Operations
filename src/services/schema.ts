@@ -66,7 +66,8 @@ export async function ensureSchema(db: D1Database): Promise<void> {
     upgrades.push(db.prepare('CREATE INDEX IF NOT EXISTS idx_availability_day_driver ON availability(day, driver_id)'));
     await db.batch(upgrades);
 
-    // Backfill van_name for any existing approved own-van drivers and clear Quit drivers
+    // Normalize legacy 'Unknown' contract state to 'No' and backfill van_name for approved own-van drivers
+    await db.prepare("UPDATE drivers SET contract = 'No' WHERE contract = 'Unknown'").run();
     await db.prepare(
       `UPDATE driver_vehicles
        SET van_name = NULL

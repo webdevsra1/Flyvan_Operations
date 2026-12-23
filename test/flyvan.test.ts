@@ -604,6 +604,8 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     const driversWithHelperOwn = await (await admin.request('/drivers')).text();
     expect(driversWithHelperOwn).toContain('HD01');
     expect(driversWithHelperOwn).toContain('HDVAN1');
+    expect(driversWithHelperOwn).toContain('Contract No');
+    expect(driversWithHelperOwn).not.toContain('Contract Unknown');
     expect((await admin.request('/drivers/3/registration/approved?preview=1')).status).toBe(200);
 
     const weekMon = weekStart(today);
