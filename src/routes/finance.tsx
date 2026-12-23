@@ -632,13 +632,24 @@ financeRoutes.get('/invoices', async (c) => {
               </div>
             </div>
 
-            <div class="overflow-x-auto rounded-xl border border-slate-200">
-              <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+            <div data-table-wrap class="overflow-x-auto rounded-xl border border-slate-200">
+              <table data-sort-table="1" class="min-w-full divide-y divide-slate-200 text-left text-sm">
                 <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
                   <tr>
-                    {['Station', 'Driver', 'ID', 'Intelcom', 'Flyvan', 'Vehicles', 'Ded.', 'Add.', 'WSIB', 'Net Pay', 'Status', 'PDF'].map((h) => (
+                    {['Station', 'Driver', 'ID', 'Intelcom', 'Flyvan', 'Vehicles', 'Ded.', 'Add.', 'WSIB', 'Net Pay', 'Status', 'PDF'].map((h, colIdx) => (
                       <th scope="col" class="whitespace-nowrap px-3.5 py-2.5">
-                        {h}
+                        {h === 'PDF' ? (
+                          h
+                        ) : (
+                          <button
+                            type="button"
+                            data-sort-th={String(colIdx)}
+                            class="inline-flex items-center gap-1 font-semibold uppercase tracking-wider text-inherit hover:text-brand-700 cursor-pointer"
+                          >
+                            <span>{h}</span>
+                            <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-60">⇅</span>
+                          </button>
+                        )}
                       </th>
                     ))}
                   </tr>

@@ -933,124 +933,201 @@ driverRoutes.get('/drivers', async (c) => {
       </Card>
 
       <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
-        <div class="hidden gap-3 bg-brand-600 px-4 py-3 text-xs font-bold uppercase tracking-wider text-white xl:grid xl:grid-cols-[minmax(68px,0.7fr)_minmax(120px,1.2fr)_minmax(140px,1.55fr)_minmax(135px,1.35fr)_minmax(105px,1fr)_minmax(116px,0.9fr)_minmax(88px,0.75fr)] xl:items-center">
-          <span>ID</span>
-          <span>Name</span>
-          <span>Address</span>
-          <span>Email</span>
-          <span>Phone</span>
-          <span>Contract</span>
-          <span>Insurance</span>
+        <div class="hidden gap-3 bg-brand-600 px-4 py-3 text-xs font-bold uppercase tracking-wider text-white lg:grid lg:grid-cols-[minmax(76px,0.72fr)_minmax(150px,1.45fr)_minmax(160px,1.6fr)_minmax(108px,0.85fr)_minmax(290px,2.2fr)] lg:items-center">
+          <button type="button" data-driver-sort="id" class="inline-flex items-center gap-1 text-left uppercase tracking-wider hover:text-brand-100 cursor-pointer">
+            <span>ID</span>
+            <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-75">⇅</span>
+          </button>
+          <button type="button" data-driver-sort="name" class="inline-flex items-center gap-1 text-left uppercase tracking-wider hover:text-brand-100 cursor-pointer">
+            <span>Name</span>
+            <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-75">⇅</span>
+          </button>
+          <button type="button" data-driver-sort="address" class="inline-flex items-center gap-1 text-left uppercase tracking-wider hover:text-brand-100 cursor-pointer">
+            <span>Address</span>
+            <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-75">⇅</span>
+          </button>
+          <button type="button" data-driver-sort="contract" class="inline-flex items-center gap-1 text-left uppercase tracking-wider hover:text-brand-100 cursor-pointer">
+            <span>Contract</span>
+            <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-75">⇅</span>
+          </button>
+          <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_92px] items-center gap-2">
+            <button type="button" data-driver-sort="status" class="inline-flex items-center gap-1 text-left uppercase tracking-wider hover:text-brand-100 cursor-pointer">
+              <span>Status</span>
+              <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-75">⇅</span>
+            </button>
+            <button type="button" data-driver-sort="insurance" class="inline-flex items-center gap-1 text-left uppercase tracking-wider hover:text-brand-100 cursor-pointer">
+              <span>Insurance</span>
+              <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-75">⇅</span>
+            </button>
+            <span class="text-right">Details</span>
+          </div>
         </div>
 
-        {filtered.length === 0 ? (
-          <div class="p-6 text-center text-sm text-slate-500">No drivers match your filters.</div>
-        ) : (
-          filtered.map((d, idx) => {
-            const bundle = bundles[idx];
-            const missing = computeMissingFields(d, bundle);
-            const hasPending = Boolean(bundle.submission);
-            const searchBlob = [d.name, d.driver_code, d.address, d.email, d.phone, d.station, d.status]
-              .map((v) => String(v ?? '').toLowerCase())
-              .join(' ');
-            const borderTone = hasPending
-              ? 'border-l-4 border-l-amber-500 bg-amber-50/40'
-              : missing.length
-                ? 'border-l-4 border-l-rose-400 bg-rose-50/25'
-                : 'border-l-4 border-l-emerald-500 bg-emerald-50/25';
+        <div data-driver-list>
+          {filtered.length === 0 ? (
+            <div class="p-6 text-center text-sm text-slate-500">No drivers match your filters.</div>
+          ) : (
+            filtered.map((d, idx) => {
+              const bundle = bundles[idx];
+              const missing = computeMissingFields(d, bundle);
+              const hasPending = Boolean(bundle.submission);
+              const searchBlob = [d.name, d.driver_code, d.address, d.email, d.phone, d.station, d.status]
+                .map((v) => String(v ?? '').toLowerCase())
+                .join(' ');
+              const borderTone = hasPending
+                ? 'border-l-4 border-l-amber-500 bg-amber-50/40'
+                : missing.length
+                  ? 'border-l-4 border-l-rose-400 bg-rose-50/25'
+                  : 'border-l-4 border-l-emerald-500 bg-emerald-50/25';
 
-            const statusNote = hasPending
-              ? `Submitted · awaiting review · SIN ${bundle.submission?.sin_encrypted || d.sin_encrypted ? 'received (masked)' : 'not submitted'}`
-              : missing.length
-                ? `Missing: ${missing.join(', ')}`
-                : 'Profile complete';
+              const statusNote = hasPending
+                ? `Submitted · awaiting review · SIN ${bundle.submission?.sin_encrypted || d.sin_encrypted ? 'received (masked)' : 'not submitted'}`
+                : missing.length
+                  ? `Missing: ${missing.join(', ')}`
+                  : 'Profile complete';
 
-            const isFocused = focusedDriverId === d.id;
+              const statusToneClass =
+                d.status === 'Active'
+                  ? 'pill-select-green'
+                  : d.status === 'Onboarding'
+                    ? 'pill-select-amber'
+                    : d.status === 'Quit'
+                      ? 'pill-select-red'
+                      : 'pill-select-slate';
 
-            return (
-              <div
-                data-driver-row
-                data-search={searchBlob}
-                data-status={d.status.toLowerCase()}
-                data-pending={hasPending ? '1' : '0'}
-                data-missing={missing.length > 0 ? '1' : '0'}
-                class={`border-b border-slate-200 last:border-b-0 ${borderTone}`}
-              >
-                <details id={`driver-${d.id}`} open={isFocused} class="group">
-                  <summary class="grid cursor-pointer grid-cols-1 gap-x-3 gap-y-2 px-4 py-3.5 text-sm hover:bg-brand-50/50 sm:grid-cols-2 xl:grid-cols-[minmax(68px,0.7fr)_minmax(120px,1.2fr)_minmax(140px,1.55fr)_minmax(135px,1.35fr)_minmax(105px,1fr)_minmax(116px,0.9fr)_minmax(88px,0.75fr)] xl:items-center">
-                    <span class="font-mono font-bold text-brand-700 xl:truncate">
-                      <span class="mr-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500 xl:hidden">ID</span>
+              const isFocused = focusedDriverId === d.id;
+
+              return (
+                <div
+                  data-driver-row
+                  data-search={searchBlob}
+                  data-status={d.status.toLowerCase()}
+                  data-pending={hasPending ? '1' : '0'}
+                  data-missing={missing.length > 0 ? '1' : '0'}
+                  data-sort-id={(d.driver_code || '').toLowerCase()}
+                  data-sort-name={d.name.toLowerCase()}
+                  data-sort-address={(d.address || '').toLowerCase()}
+                  data-sort-contract={d.contract.toLowerCase()}
+                  data-sort-status={d.status.toLowerCase()}
+                  data-sort-insurance={d.insurance.toLowerCase()}
+                  class={`border-b border-slate-200 last:border-b-0 ${borderTone}`}
+                >
+                  <div class="grid grid-cols-1 gap-x-3 gap-y-2.5 px-4 py-3 text-sm sm:grid-cols-2 lg:grid-cols-[minmax(76px,0.72fr)_minmax(150px,1.45fr)_minmax(160px,1.6fr)_minmax(108px,0.85fr)_minmax(290px,2.2fr)] lg:items-center">
+                    <div
+                      data-driver-toggle={String(d.id)}
+                      role="button"
+                      tabindex={0}
+                      class="font-mono font-bold text-brand-700 cursor-pointer lg:truncate"
+                    >
+                      <span class="mr-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500 lg:hidden">ID</span>
                       {d.driver_code || '—'}
-                    </span>
-                    <span class="font-bold text-slate-900">{d.name}</span>
-                    <span class="text-xs text-slate-600">{d.address || 'Address missing'}</span>
-                    <span class="truncate text-xs text-slate-600">{d.email || 'Email missing'}</span>
-                    <span class="text-xs text-slate-600 whitespace-nowrap">{d.phone || 'Phone missing'}</span>
-                    <div class="flex flex-wrap items-center gap-2 sm:col-span-2 xl:col-span-1">
+                    </div>
+                    <div
+                      data-driver-toggle={String(d.id)}
+                      role="button"
+                      tabindex={0}
+                      class="min-w-0 cursor-pointer"
+                    >
+                      <div class="font-bold text-slate-900 truncate">{d.name}</div>
+                      <div
+                        title={statusNote}
+                        class={`mt-0.5 truncate text-[11px] ${
+                          hasPending
+                            ? 'font-semibold text-amber-800'
+                            : missing.length
+                              ? 'text-rose-700'
+                              : 'font-medium text-emerald-700'
+                        }`}
+                      >
+                        {statusNote}
+                      </div>
+                    </div>
+                    <div
+                      data-driver-toggle={String(d.id)}
+                      role="button"
+                      tabindex={0}
+                      class="min-w-0 text-xs text-slate-600 cursor-pointer"
+                    >
+                      {d.address || 'Address missing'}
+                    </div>
+                    <div
+                      data-driver-toggle={String(d.id)}
+                      role="button"
+                      tabindex={0}
+                      class="flex items-center cursor-pointer"
+                    >
                       <Badge
                         text={`Contract ${d.contract}`}
                         tone={d.contract === 'Yes' ? 'green' : d.contract === 'No' ? 'red' : 'slate'}
                       />
-                      <span class="xl:hidden">
-                        <Badge
-                          text={d.insurance}
-                          tone={d.insurance === 'Added' ? 'green' : 'red'}
-                        />
-                      </span>
                     </div>
-                    <div class="hidden xl:flex xl:items-center">
-                      <Badge
-                        text={d.insurance}
-                        tone={d.insurance === 'Added' ? 'green' : 'red'}
-                      />
-                    </div>
-                  </summary>
 
-                  <DriverExpandedPanel
-                    d={d}
-                    bundle={bundle}
-                    user={user}
-                    generalContracts={generalContracts}
-                    rentalContract={rentalDoc}
-                    inlineError={isFocused ? error : undefined}
-                    inlineSuccess={isFocused ? success : undefined}
-                    contractsOpen={isFocused && openContracts}
-                  />
-                </details>
-
-                <div class="flex flex-wrap items-end justify-between gap-3 border-t border-slate-100 bg-white/70 px-4 py-2.5 text-xs">
-                  <span class={hasPending ? 'font-semibold text-amber-800' : missing.length ? 'text-rose-700' : 'text-emerald-700 font-medium'}>
-                    {statusNote}
-                  </span>
-                  <form method="post" action={`/drivers/${d.id}/quick`} class="flex flex-wrap items-end gap-2">
-                    <label class="flex flex-col gap-1">
-                      <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-600">Status</span>
-                      <select name="status" class="control-sm !w-auto min-w-[112px]">
-                        {DRIVER_STATUSES.map((s) => (
-                          <option value={s} selected={d.status === s}>{s}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label class="flex flex-col gap-1">
-                      <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-600">Insurance</span>
-                      <select name="insurance" class="control-sm !w-auto min-w-[104px]">
-                        {INSURANCE_CHOICES.map((ins) => (
-                          <option value={ins} selected={d.insurance === ins}>{ins}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <button
-                      type="submit"
-                      class="inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-slate-800 px-3 text-xs font-semibold text-white transition hover:bg-slate-900 cursor-pointer"
+                    <form
+                      method="post"
+                      action={`/drivers/${d.id}/quick`}
+                      data-driver-quick-form
+                      class="grid grid-cols-2 items-end gap-2 sm:col-span-2 lg:col-span-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_92px] lg:items-center"
                     >
-                      Quick Save
-                    </button>
-                  </form>
+                      <label class="flex flex-col gap-1">
+                        <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-600 lg:sr-only">Status</span>
+                        <select name="status" aria-label={`Status for ${d.name}`} class={`control-sm ${statusToneClass}`}>
+                          {DRIVER_STATUSES.map((s) => (
+                            <option value={s} selected={d.status === s}>{s}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label class="flex flex-col gap-1">
+                        <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-600 lg:sr-only">Insurance</span>
+                        <select
+                          name="insurance"
+                          aria-label={`Insurance for ${d.name}`}
+                          class={`control-sm ${d.insurance === 'Added' ? 'pill-select-green' : 'pill-select-red'}`}
+                        >
+                          {INSURANCE_CHOICES.map((ins) => (
+                            <option value={ins} selected={d.insurance === ins}>{ins}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <div class="col-span-2 flex items-center justify-end gap-1.5 lg:col-span-1">
+                        <button
+                          type="submit"
+                          data-quick-save-btn
+                          class="inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-slate-800 px-2.5 text-xs font-semibold text-white transition hover:bg-slate-900 cursor-pointer"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          data-driver-toggle={String(d.id)}
+                          aria-expanded={isFocused ? 'true' : 'false'}
+                          aria-label={`Toggle details for ${d.name}`}
+                          title="Expand driver profile"
+                          class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          {isFocused ? '▴' : '▾'}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+
+                  <details id={`driver-${d.id}`} open={isFocused} class="group">
+                    <summary class="sr-only">Expand {d.name}</summary>
+                    <DriverExpandedPanel
+                      d={d}
+                      bundle={bundle}
+                      user={user}
+                      generalContracts={generalContracts}
+                      rentalContract={rentalDoc}
+                      inlineError={isFocused ? error : undefined}
+                      inlineSuccess={isFocused ? success : undefined}
+                      contractsOpen={isFocused && openContracts}
+                    />
+                  </details>
                 </div>
-              </div>
-            );
-          })
-        )}
+              );
+            })
+          )}
+        </div>
       </div>
     </Layout>,
   );
@@ -1413,10 +1490,13 @@ driverRoutes.post('/drivers/:id/quick', async (c) => {
   const status = String(body.status ?? '');
   const insurance = String(body.insurance ?? '');
 
+  const wantsJson = c.req.header('x-requested-with') === 'fetch';
+
   if (
     !DRIVER_STATUSES.includes(status as (typeof DRIVER_STATUSES)[number]) ||
     !INSURANCE_CHOICES.includes(insurance as (typeof INSURANCE_CHOICES)[number])
   ) {
+    if (wantsJson) return c.json({ ok: false, error: 'Choose a valid driver status and insurance value.' }, 400);
     return c.redirect('/drivers?error=' + encodeURIComponent('Choose a valid driver status and insurance value.'));
   }
 
@@ -1426,6 +1506,7 @@ driverRoutes.post('/drivers/:id/quick', async (c) => {
 
   await syncDriverOwnVanName(c.env.DB, id, driver.name, status);
 
+  if (wantsJson) return c.json({ ok: true, id, status, insurance });
   return c.redirect('/drivers?success=' + encodeURIComponent('Driver status updated.'));
 });
 

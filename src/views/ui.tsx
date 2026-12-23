@@ -186,28 +186,57 @@ export function DataTable({
   rows: Array<Array<unknown>>;
   rowClass?: (row: Array<unknown>, index: number) => string;
 }) {
+  const sortable = rows.length > 1;
+  const filterable = rows.length >= 6;
   return (
-    <div class="overflow-x-auto rounded-xl border border-slate-200">
-      <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
-        <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
-          <tr>
-            {headers.map((h) => (
-              <th scope="col" class="whitespace-nowrap px-3.5 py-2.5">
-                {h}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-slate-100 bg-white">
-          {rows.map((row, idx) => (
-            <tr class={rowClass ? rowClass(row, idx) : 'hover:bg-slate-50/70'}>
-              {row.map((cell) => (
-                <td class="whitespace-pre-line px-3.5 py-2.5 align-top text-slate-800">{cell}</td>
+    <div data-table-wrap class="space-y-2">
+      {filterable && (
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <input
+            type="search"
+            data-table-filter
+            placeholder="Filter table..."
+            aria-label="Filter table rows"
+            class="control-sm max-w-xs"
+          />
+          <span class="text-xs text-slate-500">
+            <strong data-table-count>{rows.length}</strong> row{rows.length === 1 ? '' : 's'}
+          </span>
+        </div>
+      )}
+      <div class="overflow-x-auto rounded-xl border border-slate-200">
+        <table data-sort-table={sortable ? '1' : undefined} class="min-w-full divide-y divide-slate-200 text-left text-sm">
+          <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
+            <tr>
+              {headers.map((h, colIdx) => (
+                <th scope="col" class="whitespace-nowrap px-3.5 py-2.5">
+                  {sortable ? (
+                    <button
+                      type="button"
+                      data-sort-th={String(colIdx)}
+                      class="inline-flex items-center gap-1 font-semibold uppercase tracking-wider text-inherit hover:text-brand-700 cursor-pointer"
+                    >
+                      <span>{h}</span>
+                      <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-60">⇅</span>
+                    </button>
+                  ) : (
+                    h
+                  )}
+                </th>
               ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody class="divide-y divide-slate-100 bg-white">
+            {rows.map((row, idx) => (
+              <tr class={rowClass ? rowClass(row, idx) : 'hover:bg-slate-50/70'}>
+                {row.map((cell) => (
+                  <td class="whitespace-pre-line px-3.5 py-2.5 align-top text-slate-800">{cell}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

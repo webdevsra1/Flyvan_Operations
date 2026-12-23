@@ -355,12 +355,15 @@
     }
   }
 
-  // Live driver search & quick filter chips on /drivers
+  // Live driver search, quick filter chips, header sorting, expand toggle & inline Status/Insurance auto-save on /drivers
+  const driverList = document.querySelector('[data-driver-list]');
   const driverRows = Array.from(document.querySelectorAll('[data-driver-row]'));
   const driverSearch = document.querySelector('[data-driver-search]');
   const driverChips = Array.from(document.querySelectorAll('[data-driver-chip]'));
   const driverCount = document.querySelector('[data-driver-count]');
-  if (driverRows.length && (driverSearch || driverChips.length)) {
+  const driverSortBtns = Array.from(document.querySelectorAll('[data-driver-sort]'));
+
+  if (driverRows.length) {
     let activeChip = 'all';
     const applyDriverFilters = () => {
       const q = (driverSearch?.value ?? '').trim().toLowerCase();
@@ -400,6 +403,214 @@
         }
         applyDriverFilters();
       });
+    }
+
+    // Header click sorting (ascending on first click, descending on second click)
+    let activeSortCol = '';
+    let activeSortDir = 'asc';
+    for (const btn of driverSortBtns) {
+      btn.addEventListener('click', () => {
+        if (!driverList) return;
+        const col = btn.getAttribute('data-driver-sort') || '';
+        if (!col) return;
+        if (activeSortCol === col) {
+          activeSortDir = activeSortDir === 'asc' ? 'desc' : 'asc';
+        } else {
+          activeSortCol = col;
+          activeSortDir = 'asc';
+        }
+        for (const b of driverSortBtns) {
+          const ind = b.querySelector('[data-sort-indicator]');
+          const isMe = b === btn;
+          if (ind) {
+            ind.textContent = isMe ? (activeSortDir === 'asc' ? '↑' : '↓') : '⇅';
+            ind.classList.toggle('opacity-100', isMe);
+            ind.classList.toggle('opacity-75', !isMe);
+          }
+        }
+        const attr = `data-sort-${col}`;
+        const sorted = [...driverRows].sort((a, b) => {
+          const av = (a.getAttribute(attr) || '').trim();
+          const bv = (b.getAttribute(attr) || '').trim();
+          if (!av && bv) return 1;
+          if (av && !bv) return -1;
+          const cmp = av.localeCompare(bv, undefined, { numeric: true, sensitivity: 'base' });
+          return activeSortDir === 'asc' ? cmp : -cmp;
+        });
+        for (const row of sorted) driverList.appendChild(row);
+      });
+    }
+
+    // Row click / expand button toggles details#<driver-id>
+    for (const trigger of document.querySelectorAll('[data-driver-toggle]')) {
+      const toggleRow = () => {
+        const id = trigger.getAttribute('data-driver-toggle');
+        if (!id) return;
+        const details = document.getElementById(`driver-${id}`);
+        if (!details) return;
+        details.open = !details.open;
+        const expandBtn = details.closest('[data-driver-row]')?.querySelector(`button[data-driver-toggle="${id}"]`);
+        if (expandBtn) {
+          expandBtn.textContent = details.open ? '▴' : '▾';
+          expandBtn.setAttribute('aria-expanded', String(details.open));
+        }
+      };
+      trigger.addEventListener('click', toggleRow);
+      if (trigger.tagName !== 'BUTTON') {
+        trigger.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggleRow();
+          }
+        });
+      }
+    }
+
+    // Inline Status & Insurance selects: color sync + instant background save on change
+    const syncSelectTone = (sel) => {
+      if (!sel) return;
+      sel.classList.remove('pill-select-green', 'pill-select-amber', 'pill-select-red', 'pill-select-slate');
+      if (sel.name === 'insurance') {
+        sel.classList.add(sel.value === 'Added' ? 'pill-select-green' : 'pill-select-red');
+      } else if (sel.name === 'status') {
+        sel.classList.add(
+          sel.value === 'Active'
+            ? 'pill-select-green'
+            : sel.value === 'Onboarding'
+              ? 'pill-select-amber'
+              : sel.value === 'Quit'
+                ? 'pill-select-red'
+                : 'pill-select-slate',
+        );
+      }
+    };
+
+    for (const form of document.querySelectorAll('form[data-driver-quick-form]')) {
+      const row = form.closest('[data-driver-row]');
+      const statusSel = form.querySelector('select[name="status"]');
+      const insSel = form.querySelector('select[name="insurance"]');
+      const saveBtn = form.querySelector('[data-quick-save-btn]');
+
+      const saveInline = async () => {
+        if (statusSel && row) {
+          row.setAttribute('data-status', statusSel.value.toLowerCase());
+          row.setAttribute('data-sort-status', statusSel.value.toLowerCase());
+        }
+        if (insSel && row) {
+          row.setAttribute('data-sort-insurance', insSel.value.toLowerCase());
+        }
+        syncSelectTone(statusSel);
+        syncSelectTone(insSel);
+        if (saveBtn) {
+          saveBtn.disabled = true;
+          saveBtn.textContent = '...';
+        }
+        try {
+          const res = await fetch(form.action, {
+            method: 'POST',
+            body: new FormData(form),
+            credentials: 'same-origin',
+            headers: { 'x-requested-with': 'fetch' },
+          });
+          if (!res.ok) throw new Error('Save failed');
+          if (saveBtn) {
+            saveBtn.textContent = 'Saved ✓';
+            saveBtn.classList.remove('bg-slate-800', 'hover:bg-slate-900');
+            saveBtn.classList.add('bg-emerald-700');
+            setTimeout(() => {
+              if (saveBtn.textContent === 'Saved ✓') {
+                saveBtn.textContent = 'Save';
+                saveBtn.classList.remove('bg-emerald-700');
+                saveBtn.classList.add('bg-slate-800', 'hover:bg-slate-900');
+              }
+            }, 1800);
+          }
+          applyDriverFilters();
+        } catch {
+          if (saveBtn) saveBtn.textContent = 'Retry';
+        } finally {
+          if (saveBtn) saveBtn.disabled = false;
+        }
+      };
+
+      statusSel?.addEventListener('change', saveInline);
+      insSel?.addEventListener('change', saveInline);
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        void saveInline();
+      });
+    }
+  }
+
+  // Generic sortable & filterable DataTables across Fleet, Finance, Audit Log, and Drivers
+  const parseSortToken = (text) => {
+    const clean = (text || '').trim();
+    if (!clean || clean === '—') return { empty: true, num: null, text: '' };
+    const numeric = clean.replace(/[$,%\s]/g, '').replace(/,/g, '');
+    if (/^-?\d+(?:\.\d+)?$/.test(numeric)) {
+      return { empty: false, num: Number(numeric), text: clean.toLowerCase() };
+    }
+    return { empty: false, num: null, text: clean.toLowerCase() };
+  };
+
+  for (const wrap of document.querySelectorAll('[data-table-wrap]')) {
+    const table = wrap.querySelector('table[data-sort-table]');
+    const tbody = wrap.querySelector('tbody');
+    const filterInput = wrap.querySelector('[data-table-filter]');
+    const countEl = wrap.querySelector('[data-table-count]');
+    const rows = tbody ? Array.from(tbody.querySelectorAll('tr')) : [];
+
+    if (filterInput && rows.length) {
+      filterInput.addEventListener('input', () => {
+        const q = filterInput.value.trim().toLowerCase();
+        let shown = 0;
+        for (const tr of rows) {
+          const match = !q || (tr.textContent || '').toLowerCase().includes(q);
+          tr.classList.toggle('hidden', !match);
+          if (match) shown++;
+        }
+        if (countEl) countEl.textContent = String(shown);
+      });
+    }
+
+    if (table && tbody && rows.length > 1) {
+      const sortBtns = Array.from(table.querySelectorAll('[data-sort-th]'));
+      let activeCol = -1;
+      let activeDir = 'asc';
+      for (const btn of sortBtns) {
+        btn.addEventListener('click', () => {
+          const colIdx = Number(btn.getAttribute('data-sort-th'));
+          if (activeCol === colIdx) {
+            activeDir = activeDir === 'asc' ? 'desc' : 'asc';
+          } else {
+            activeCol = colIdx;
+            activeDir = 'asc';
+          }
+          for (const b of sortBtns) {
+            const ind = b.querySelector('[data-sort-indicator]');
+            const isMe = b === btn;
+            if (ind) {
+              ind.textContent = isMe ? (activeDir === 'asc' ? '↑' : '↓') : '⇅';
+              ind.classList.toggle('opacity-100', isMe);
+              ind.classList.toggle('opacity-60', !isMe);
+            }
+          }
+          const sorted = [...rows].sort((a, b) => {
+            const av = parseSortToken(a.children[colIdx]?.textContent || '');
+            const bv = parseSortToken(b.children[colIdx]?.textContent || '');
+            if (av.empty && !bv.empty) return 1;
+            if (!av.empty && bv.empty) return -1;
+            let cmp = 0;
+            if (av.num !== null && bv.num !== null) {
+              cmp = av.num - bv.num;
+            } else {
+              cmp = av.text.localeCompare(bv.text, undefined, { numeric: true, sensitivity: 'base' });
+            }
+            return activeDir === 'asc' ? cmp : -cmp;
+          });
+          for (const tr of sorted) tbody.appendChild(tr);
+        });
+      }
     }
   }
 

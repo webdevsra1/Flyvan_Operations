@@ -26,10 +26,11 @@ class TestClient {
       form?: Record<string, string>;
       multipart?: FormData;
       origin?: string | null;
+      headers?: Record<string, string>;
     } = {},
   ) {
     const method = opts.method ?? 'GET';
-    const headers = new Headers();
+    const headers = new Headers(opts.headers);
     if (this.cookie) headers.set('Cookie', this.cookie);
     if (method === 'POST' && opts.origin !== null) {
       headers.set('Origin', opts.origin ?? BASE);
@@ -387,6 +388,22 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     // Resend email button appears once driver has email + signed documents, and surfaces inline alerts inside the driver card
     const driversWithEmailBtn = await (await admin.request('/drivers')).text();
     expect(driversWithEmailBtn).toContain('/drivers/1/contracts/email');
+    expect(driversWithEmailBtn).toContain('data-driver-sort="id"');
+    expect(driversWithEmailBtn).toContain('data-driver-sort="name"');
+    expect(driversWithEmailBtn).toContain('data-driver-sort="contract"');
+    expect(driversWithEmailBtn).toContain('data-driver-sort="status"');
+    expect(driversWithEmailBtn).toContain('data-driver-sort="insurance"');
+    expect(driversWithEmailBtn).toContain('data-driver-quick-form');
+    expect(driversWithEmailBtn).not.toContain('<span>Email</span>');
+    expect(driversWithEmailBtn).not.toContain('<span>Phone</span>');
+
+    const quickJsonRes = await admin.request('/drivers/1/quick', {
+      method: 'POST',
+      headers: { 'x-requested-with': 'fetch' },
+      form: { status: 'Active', insurance: 'Added' },
+    });
+    expect(quickJsonRes.status).toBe(200);
+    expect(await quickJsonRes.json()).toEqual({ ok: true, id: 1, status: 'Active', insurance: 'Added' });
 
     const emailContractsPost = await admin.request('/drivers/1/contracts/email', { method: 'POST' });
     expect(emailContractsPost.status).toBe(302);

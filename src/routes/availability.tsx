@@ -267,12 +267,19 @@ availabilityRoutes.get('/availability', async (c) => {
                   <PrimaryButton label={`Save All (${st})`} className="!h-9 !px-3.5 !text-xs" />
                 </div>
 
-                <div class="overflow-x-auto rounded-xl border border-slate-200">
-                  <table class="min-w-[820px] w-full divide-y divide-slate-200 text-left text-sm">
+                <div data-table-wrap class="overflow-x-auto rounded-xl border border-slate-200">
+                  <table data-sort-table="1" class="min-w-[820px] w-full divide-y divide-slate-200 text-left text-sm">
                     <thead class="bg-slate-50 text-xs">
                       <tr>
                         <th scope="col" class="sticky left-0 z-10 bg-slate-50 px-3.5 py-2.5 font-semibold uppercase tracking-wider text-slate-600">
-                          Driver
+                          <button
+                            type="button"
+                            data-sort-th="0"
+                            class="inline-flex items-center gap-1 font-semibold uppercase tracking-wider text-inherit hover:text-brand-700 cursor-pointer"
+                          >
+                            <span>Driver</span>
+                            <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-60">⇅</span>
+                          </button>
                         </th>
                         {days.map((d, i) => {
                           const isToday = d === today;
