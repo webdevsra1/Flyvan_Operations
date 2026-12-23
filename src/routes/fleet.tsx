@@ -234,7 +234,7 @@ fleetRoutes.get('/fleet', async (c) => {
       id={`van-${v.id}`}
       data-fleet-detail={sectionKey}
       data-fleet-value={`van-${v.id}`}
-      class={`mt-4 rounded-xl border border-slate-200 bg-slate-50/40 p-4 sm:p-5 ${isFirst ? '' : 'hidden'}`}
+      class={`mt-5 border-t border-slate-200 pt-5 ${isFirst ? '' : 'hidden'}`}
     >
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -271,7 +271,7 @@ fleetRoutes.get('/fleet', async (c) => {
       </div>
 
       {v.registration_r2_key && (
-        <details class="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-sm">
+        <details class="mt-3 rounded-lg border border-slate-200 bg-slate-50/60 p-3 text-sm">
           <summary class="cursor-pointer font-semibold text-slate-900">View Registration Image &amp; Vehicle Summary</summary>
           <div class="mt-3 flex flex-col gap-4 md:flex-row md:items-start">
             <div class="shrink-0">
@@ -357,7 +357,7 @@ fleetRoutes.get('/fleet', async (c) => {
 
       <div class="mt-4 space-y-2 border-t border-slate-200 pt-3 text-sm">
         {v.ownership === 'Company' && (
-          <details class="rounded-lg border border-slate-200 bg-white p-3">
+          <details class="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
             <summary class="cursor-pointer font-semibold text-slate-900">Enter Sunday Mileage</summary>
             <form method="post" action={`/fleet/${v.id}/mileage`} class="mt-3 flex flex-wrap items-end gap-3">
               <Field label="Sunday Date" required>
@@ -371,7 +371,7 @@ fleetRoutes.get('/fleet', async (c) => {
           </details>
         )}
 
-        <details class="rounded-lg border border-slate-200 bg-white p-3">
+        <details class="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
           <summary class="cursor-pointer font-semibold text-slate-900">Log Repair or Service</summary>
           <form method="post" action={`/fleet/${v.id}/repair`} class="mt-3 grid items-start gap-4 sm:grid-cols-3">
             <Field label="Date" required>
@@ -396,7 +396,7 @@ fleetRoutes.get('/fleet', async (c) => {
           </form>
         </details>
 
-        <details class="rounded-lg border border-slate-200 bg-white p-3">
+        <details class="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
           <summary class="cursor-pointer font-semibold text-slate-900">Edit Vehicle Details</summary>
           <form method="post" action={`/fleet/${v.id}`} enctype="multipart/form-data" class="mt-3 grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Field label="Van Name" required>
@@ -453,7 +453,7 @@ fleetRoutes.get('/fleet', async (c) => {
         </details>
 
         {mileage.length > 0 && (
-          <details class="rounded-lg border border-slate-200 bg-white p-3">
+          <details class="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
             <summary class="cursor-pointer font-semibold text-slate-900">Recent Sunday Mileage ({mileage.length})</summary>
             <div class="mt-3">
               <DataTable
@@ -465,7 +465,7 @@ fleetRoutes.get('/fleet', async (c) => {
         )}
 
         {repairs.length > 0 && (
-          <details class="rounded-lg border border-slate-200 bg-white p-3">
+          <details class="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
             <summary class="cursor-pointer font-semibold text-slate-900">Service &amp; Repairs ({repairs.length})</summary>
             <div class="mt-3">
               <DataTable
@@ -754,7 +754,7 @@ fleetRoutes.get('/fleet', async (c) => {
                       id={`owned-${d.driver_id}`}
                       data-fleet-detail="owned"
                       data-fleet-value={`owned-${d.driver_id}`}
-                      class={`mt-4 rounded-xl border border-slate-200 bg-slate-50/60 p-4 sm:p-5 ${idx === 0 ? '' : 'hidden'}`}
+                      class={`mt-5 border-t border-slate-200 pt-5 ${idx === 0 ? '' : 'hidden'}`}
                     >
                       <div class="flex flex-col gap-5 md:flex-row md:items-start">
                         <div class="shrink-0 md:w-80">

@@ -254,9 +254,13 @@
   }
 
   html.dark .bg-slate-50,
+  html.dark .bg-slate-50\/30,
+  html.dark .bg-slate-50\/40,
   html.dark .bg-slate-50\/50,
   html.dark .bg-slate-50\/60,
-  html.dark .bg-slate-50\/70 {
+  html.dark .bg-slate-50\/70,
+  html.dark .bg-slate-50\/80,
+  html.dark .bg-slate-50\/90 {
     background-color: #1f1931;
   }
 
