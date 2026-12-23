@@ -466,15 +466,36 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     fleetFd.set('registration', new File([TINY_PNG], 'van-reg.png', { type: 'image/png' }));
     expect((await admin.request('/fleet', { method: 'POST', multipart: fleetFd })).status).toBe(302);
 
+    const rentalFd = new FormData();
+    rentalFd.set('name', 'Ottawa Rental 1');
+    rentalFd.set('station', 'Ottawa');
+    rentalFd.set('ownership', 'Rental');
+    rentalFd.set('vehicle_type', 'Mini');
+    rentalFd.set('year', '2024');
+    rentalFd.set('make', 'Chrysler');
+    rentalFd.set('model', 'Pacifica');
+    rentalFd.set('plate', 'RENT01');
+    rentalFd.set('registration', new File([TINY_PNG], 'rental-reg.png', { type: 'image/png' }));
+    const rentalCreateRes = await admin.request('/fleet', { method: 'POST', multipart: rentalFd });
+    expect(rentalCreateRes.status).toBe(302);
+    expect(decodeURIComponent(rentalCreateRes.headers.get('location') ?? '')).not.toContain('error=');
+
     // Find a past Sunday
     const today = dayNow();
     const pastSunday = offsetDay(today, -((weekdayIndex(today) + 1) % 7 || 7));
     expect((await admin.request('/fleet/1/mileage', { method: 'POST', form: { day: pastSunday, odometer: '16500' } })).status).toBe(302);
     const fleetHtml = await (await admin.request('/fleet')).text();
+    expect(fleetHtml).toContain('Company Owned');
+    expect(fleetHtml).toContain('Rental');
+    expect(fleetHtml).toContain('Driver Owned');
+    expect(fleetHtml).toContain('data-fleet-picker="company"');
+    expect(fleetHtml).toContain('data-fleet-picker="rental"');
+    expect(fleetHtml).toContain('data-fleet-picker="owned"');
     expect(fleetHtml).toContain('Oil change due');
+    expect(fleetHtml).toContain('Ottawa Rental 1');
     expect(fleetHtml).toContain('/fleet/1/registration?preview=1');
     expect(fleetHtml).toContain('/drivers/2/registration/approved?preview=1');
-    expect(fleetHtml).toContain('Click to view photo');
+    expect(fleetHtml).toContain('Open Full Image');
     expect(fleetHtml).toContain('TG01');
 
     // Inline registration image previews return image MIME + inline disposition
@@ -518,6 +539,9 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
       method: 'POST',
       form: { day: yesterday, station: 'Ottawa', supervisor_name: 'Owner Admin', confirmed: 'yes' },
     });
+
+    const dispatchWithRentalHtml = await (await admin.request(`/dispatch?day=${weekMon}&station=Ottawa`)).text();
+    expect(dispatchWithRentalHtml).toContain('Ottawa Rental 1 · Rental');
 
     const assignedRes = await admin.request('/dispatch', {
       method: 'POST',

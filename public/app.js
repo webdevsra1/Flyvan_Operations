@@ -681,4 +681,149 @@
     driverSelect.addEventListener('change', syncOwnVanLabel);
     syncOwnVanLabel();
   }
+
+  // Fleet 3-section dropdown pickers + search/station filtering (rebuilds options so iPad/Safari hides filtered items cleanly)
+  const fleetSections = Array.from(document.querySelectorAll('[data-fleet-section]'));
+  if (fleetSections.length) {
+    const fleetSearch = document.querySelector('[data-filter-search="fleet"]');
+    const fleetStationBtns = Array.from(document.querySelectorAll('[data-filter-station="fleet"]'));
+    const fleetTotalCount = document.querySelector('[data-filter-count="fleet"]');
+    let activeFleetStation = 'all';
+
+    const sectionControllers = fleetSections.map((section) => {
+      const key = section.getAttribute('data-fleet-section') || '';
+      const picker = section.querySelector(`[data-fleet-picker="${key}"]`);
+      const details = Array.from(section.querySelectorAll(`[data-fleet-detail="${key}"]`));
+      const emptyMsg = section.querySelector(`[data-fleet-empty="${key}"]`);
+      const countEl = section.querySelector(`[data-fleet-section-count="${key}"]`);
+      const baseOptions = picker
+        ? Array.from(picker.querySelectorAll('option[data-fleet-option]')).map((opt) => ({
+            value: opt.value,
+            label: opt.textContent || '',
+            station: opt.getAttribute('data-station') || '',
+            search: opt.getAttribute('data-search') || '',
+          }))
+        : [];
+      const emptyOptionText = !baseOptions.length && picker?.options[0] ? picker.options[0].textContent || 'No vans' : 'No matching vans';
+
+      const syncSelectedDetail = () => {
+        const chosen = picker && !picker.disabled ? picker.value : '';
+        for (const panel of details) {
+          const match = Boolean(chosen) && panel.getAttribute('data-fleet-value') === chosen;
+          panel.classList.toggle('hidden', !match);
+        }
+      };
+
+      const applySectionFilter = (q, stationVal) => {
+        if (!picker) return 0;
+        if (!baseOptions.length) {
+          syncSelectedDetail();
+          return 0;
+        }
+        const prev = picker.value;
+        const matching = baseOptions.filter((opt) => {
+          const matchText = !q || opt.search.includes(q);
+          const matchStation = stationVal === 'all' || opt.station === stationVal;
+          return matchText && matchStation;
+        });
+
+        picker.innerHTML = '';
+        if (matching.length === 0) {
+          const placeholder = document.createElement('option');
+          placeholder.value = '';
+          placeholder.textContent = emptyOptionText;
+          picker.appendChild(placeholder);
+          picker.disabled = true;
+        } else {
+          picker.disabled = false;
+          const keepPrev = matching.some((opt) => opt.value === prev);
+          const nextValue = keepPrev ? prev : matching[0].value;
+          for (const opt of matching) {
+            const el = document.createElement('option');
+            el.value = opt.value;
+            el.textContent = opt.label;
+            el.setAttribute('data-fleet-option', key);
+            el.setAttribute('data-station', opt.station);
+            el.setAttribute('data-search', opt.search);
+            el.selected = opt.value === nextValue;
+            picker.appendChild(el);
+          }
+          picker.value = nextValue;
+        }
+
+        if (countEl) countEl.textContent = String(matching.length);
+        if (emptyMsg) emptyMsg.classList.toggle('hidden', matching.length > 0);
+        syncSelectedDetail();
+        return matching.length;
+      };
+
+      picker?.addEventListener('change', syncSelectedDetail);
+
+      const selectByValue = (val) => {
+        if (!picker || !baseOptions.some((o) => o.value === val)) return false;
+        if (!Array.from(picker.options).some((o) => o.value === val)) {
+          // Clear active filters if deep-linked to a specific van
+          if (fleetSearch) fleetSearch.value = '';
+          activeFleetStation = 'all';
+          for (const b of fleetStationBtns) {
+            const isAll = (b.getAttribute('data-station-val') || '') === 'all';
+            b.setAttribute('aria-pressed', String(isAll));
+            b.classList.toggle('bg-brand-600', isAll);
+            b.classList.toggle('text-white', isAll);
+            b.classList.toggle('shadow-xs', isAll);
+            b.classList.toggle('text-slate-600', !isAll);
+            b.classList.toggle('border-brand-600', isAll);
+            b.classList.toggle('border-slate-200', !isAll);
+            b.classList.toggle('bg-transparent', !isAll);
+          }
+          applyAllFleetFilters();
+        }
+        picker.value = val;
+        syncSelectedDetail();
+        const target = details.find((d) => d.getAttribute('data-fleet-value') === val);
+        target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return true;
+      };
+
+      return { applySectionFilter, syncSelectedDetail, selectByValue };
+    });
+
+    const applyAllFleetFilters = () => {
+      const q = (fleetSearch?.value ?? '').trim().toLowerCase();
+      let total = 0;
+      for (const ctrl of sectionControllers) {
+        total += ctrl.applySectionFilter(q, activeFleetStation);
+      }
+      if (fleetTotalCount) fleetTotalCount.textContent = String(total);
+    };
+
+    fleetSearch?.addEventListener('input', applyAllFleetFilters);
+    for (const btn of fleetStationBtns) {
+      btn.addEventListener('click', () => {
+        activeFleetStation = btn.getAttribute('data-station-val') || 'all';
+        for (const b of fleetStationBtns) {
+          const selected = b === btn;
+          b.setAttribute('aria-pressed', String(selected));
+          b.classList.toggle('bg-brand-600', selected);
+          b.classList.toggle('text-white', selected);
+          b.classList.toggle('shadow-xs', selected);
+          b.classList.toggle('text-slate-600', !selected);
+          b.classList.toggle('border-brand-600', selected);
+          b.classList.toggle('border-slate-200', !selected);
+          b.classList.toggle('bg-transparent', !selected);
+        }
+        applyAllFleetFilters();
+      });
+    }
+
+    const syncFleetFromHash = () => {
+      const hashId = (window.location.hash || '').replace(/^#/, '');
+      if (!hashId) return;
+      for (const ctrl of sectionControllers) {
+        if (ctrl.selectByValue(hashId)) break;
+      }
+    };
+    syncFleetFromHash();
+    window.addEventListener('hashchange', syncFleetFromHash);
+  }
 })();
