@@ -205,18 +205,27 @@ function DriverExpandedPanel({
   user,
   generalContracts,
   rentalContract,
+  inlineError,
+  inlineSuccess,
+  contractsOpen = false,
 }: {
   d: DriverRow;
   bundle: DriverDetailsBundle;
   user: AuthUser;
   generalContracts: ActiveContractRow[];
   rentalContract: ActiveContractRow | null;
+  inlineError?: string;
+  inlineSuccess?: string;
+  contractsOpen?: boolean;
 }) {
   const prefix = `/drivers/${d.id}`;
   const pending = bundle.submission;
+  const showTopInline = !contractsOpen || bundle.signatures.length === 0;
 
   return (
     <div class="space-y-5 border-t border-slate-200 bg-slate-50/60 p-4 sm:p-5">
+      {showTopInline && inlineError && <Alert message={inlineError} tone="error" />}
+      {showTopInline && inlineSuccess && <Alert message={inlineSuccess} tone="success" />}
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-2 text-sm">
           <Badge text={d.station} tone="purple" />
@@ -359,7 +368,7 @@ function DriverExpandedPanel({
       </div>
 
       {bundle.signatures.length > 0 ? (
-        <details class="rounded-xl border border-slate-200 bg-white p-3">
+        <details open={contractsOpen} class="rounded-xl border border-slate-200 bg-white p-3">
           <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-sm font-bold text-slate-900">
             <span>Signed Documents ({bundle.signatures.length})</span>
             {d.contracts_emailed_at ? (
@@ -369,6 +378,8 @@ function DriverExpandedPanel({
             )}
           </summary>
           <div class="mt-3 space-y-2">
+            {contractsOpen && inlineError && <Alert message={inlineError} tone="error" />}
+            {contractsOpen && inlineSuccess && <Alert message={inlineSuccess} tone="success" />}
             {bundle.signatures.map((s) => (
               <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-xs">
                 <div>
@@ -804,6 +815,8 @@ driverRoutes.get('/drivers', async (c) => {
   }));
   const error = c.req.query('error');
   const success = c.req.query('success');
+  const focusedDriverId = Number(c.req.query('driver')) || 0;
+  const openContracts = c.req.query('contracts') === '1';
 
   return c.html(
     <Layout
@@ -909,6 +922,8 @@ driverRoutes.get('/drivers', async (c) => {
                 ? `Missing: ${missing.join(', ')}`
                 : 'Profile complete';
 
+            const isFocused = focusedDriverId === d.id;
+
             return (
               <div
                 data-driver-row
@@ -918,7 +933,7 @@ driverRoutes.get('/drivers', async (c) => {
                 data-missing={missing.length > 0 ? '1' : '0'}
                 class={`border-b border-slate-200 last:border-b-0 ${borderTone}`}
               >
-                <details id={`driver-${d.id}`} class="group">
+                <details id={`driver-${d.id}`} open={isFocused} class="group">
                   <summary class="grid cursor-pointer grid-cols-1 gap-x-3 gap-y-2 px-4 py-3.5 text-sm hover:bg-brand-50/50 sm:grid-cols-2 xl:grid-cols-[minmax(68px,0.7fr)_minmax(120px,1.2fr)_minmax(140px,1.55fr)_minmax(135px,1.35fr)_minmax(105px,1fr)_minmax(116px,0.9fr)_minmax(88px,0.75fr)] xl:items-center">
                     <span class="font-mono font-bold text-brand-700 xl:truncate">
                       <span class="mr-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500 xl:hidden">ID</span>
@@ -954,6 +969,9 @@ driverRoutes.get('/drivers', async (c) => {
                     user={user}
                     generalContracts={generalContracts}
                     rentalContract={rentalDoc}
+                    inlineError={isFocused ? error : undefined}
+                    inlineSuccess={isFocused ? success : undefined}
+                    contractsOpen={isFocused && openContracts}
                   />
                 </details>
 
@@ -1595,9 +1613,13 @@ driverRoutes.post('/drivers/:id/invite/email', async (c) => {
   });
 
   if (result.sent) {
-    return c.redirect('/drivers?success=' + encodeURIComponent(`Emailed onboarding link to ${driver.email}.`));
+    return c.redirect(
+      `/drivers?driver=${id}&success=${encodeURIComponent(`Emailed onboarding link to ${driver.email}.`)}#driver-${id}`,
+    );
   }
-  return c.redirect('/drivers?error=' + encodeURIComponent(result.reason || 'Could not send invite email.'));
+  return c.redirect(
+    `/drivers?driver=${id}&error=${encodeURIComponent(result.reason || 'Could not send invite email.')}#driver-${id}`,
+  );
 });
 
 async function deliverSignedContractsEmail(params: {
@@ -1716,11 +1738,11 @@ driverRoutes.post('/drivers/:id/contracts/email', async (c) => {
 
   if (emailRes.sent) {
     return c.redirect(
-      `/drivers?success=${encodeURIComponent(`Emailed ${emailRes.count} signed contract${emailRes.count === 1 ? '' : 's'} to ${driver.email}.`)}#driver-${id}`,
+      `/drivers?driver=${id}&contracts=1&success=${encodeURIComponent(`Emailed ${emailRes.count} signed contract${emailRes.count === 1 ? '' : 's'} to ${driver.email}.`)}#driver-${id}`,
     );
   }
   return c.redirect(
-    `/drivers?error=${encodeURIComponent(emailRes.reason || 'Could not send signed contracts email.')}#driver-${id}`,
+    `/drivers?driver=${id}&contracts=1&error=${encodeURIComponent(emailRes.reason || 'Could not send signed contracts email.')}#driver-${id}`,
   );
 });
 
@@ -1850,12 +1872,14 @@ driverRoutes.post('/drivers/:id/approve', async (c) => {
     });
     if (emailRes.sent) {
       emailNote = ` Emailed ${emailRes.count} signed contract${emailRes.count === 1 ? '' : 's'} to ${update.email}.`;
-    } else if (emailRes.count > 0 && emailRes.reason) {
+    } else if (emailRes.reason && emailRes.reason !== 'No signed contracts on file.') {
       emailNote = ` (Email not sent: ${emailRes.reason})`;
     }
   }
 
-  return c.redirect(`/drivers?success=${encodeURIComponent(`Approved onboarding for ${update.name}.${emailNote}`)}#driver-${id}`);
+  return c.redirect(
+    `/drivers?driver=${id}&success=${encodeURIComponent(`Approved onboarding for ${update.name}.${emailNote}`)}#driver-${id}`,
+  );
 });
 
 driverRoutes.post('/drivers/:id/reject', async (c) => {
@@ -1903,7 +1927,9 @@ driverRoutes.post('/drivers/:id/reject', async (c) => {
     dataKey: c.env.DATA_KEY,
   });
 
-  return c.redirect(`/drivers?success=${encodeURIComponent('Pending submission rejected and purged.')}#driver-${id}`);
+  return c.redirect(
+    `/drivers?driver=${id}&success=${encodeURIComponent('Pending submission rejected and purged.')}#driver-${id}`,
+  );
 });
 
 driverRoutes.get('/drivers/:id/sin', async (c) => {

@@ -384,9 +384,21 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(signingRecordHtml).toContain('KB');
     expect(signingRecordHtml).toContain('Electronically signed by Alex Sample');
 
-    // Resend email button appears once driver has email + signed documents
+    // Resend email button appears once driver has email + signed documents, and surfaces inline alerts inside the driver card
     const driversWithEmailBtn = await (await admin.request('/drivers')).text();
     expect(driversWithEmailBtn).toContain('/drivers/1/contracts/email');
+
+    const emailContractsPost = await admin.request('/drivers/1/contracts/email', { method: 'POST' });
+    expect(emailContractsPost.status).toBe(302);
+    const emailRedirect = emailContractsPost.headers.get('location') ?? '';
+    expect(emailRedirect).toContain('driver=1');
+    expect(emailRedirect).toContain('contracts=1');
+    expect(emailRedirect).toContain('#driver-1');
+    const [redirectPath] = emailRedirect.split('#');
+    const focusedDriverHtml = await (await admin.request(redirectPath)).text();
+    expect(focusedDriverHtml).toContain('id="driver-1" open');
+    const driverSection = focusedDriverHtml.split('id="driver-1"')[1] ?? '';
+    expect(driverSection).toContain('Email not configured');
 
     // Admin SIN reveal requires password & logs to audit_logs
     expect((await sup.request('/drivers/1/sin')).status).toBe(403);

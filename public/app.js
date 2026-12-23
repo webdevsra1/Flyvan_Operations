@@ -225,11 +225,11 @@
     });
   }
 
-  // Clean stale ?success= / ?error= params from the URL so refresh won't re-show old alerts
+  // Clean stale ?success= / ?error= / ?driver= / ?contracts= params from the URL so refresh won't re-show old alerts
   try {
     const cleanUrl = new URL(location.href);
     let changed = false;
-    for (const key of ['success', 'error']) {
+    for (const key of ['success', 'error', 'driver', 'contracts']) {
       if (cleanUrl.searchParams.has(key)) {
         cleanUrl.searchParams.delete(key);
         changed = true;
