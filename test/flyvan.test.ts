@@ -567,6 +567,28 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
       form: { name: 'Helper Driver', driver_code: 'T1009', station: 'Ottawa', status: 'Active' },
     });
 
+    // Adding a Driver Van later from Fleet tags it to the driver's profile (HD01) and appears in Fleet, Drivers & Dispatch
+    const ownVanFd = new FormData();
+    ownVanFd.set('ownership', 'Own');
+    ownVanFd.set('driver_id', '3');
+    ownVanFd.set('year', '2023');
+    ownVanFd.set('make', 'Ford');
+    ownVanFd.set('model', 'Econoline');
+    ownVanFd.set('plate', 'HDVAN1');
+    ownVanFd.set('registration', new File([TINY_PNG], 'hd-reg.png', { type: 'image/png' }));
+    const ownVanRes = await admin.request('/fleet', { method: 'POST', multipart: ownVanFd });
+    expect(ownVanRes.status).toBe(302);
+    expect(ownVanRes.headers.get('location')).toContain('#owned-3');
+    const fleetWithHelperOwn = await (await admin.request('/fleet')).text();
+    expect(fleetWithHelperOwn).toContain('Driver Van (Own)');
+    expect(fleetWithHelperOwn).toContain('data-driver-van-only');
+    expect(fleetWithHelperOwn).toContain('HD01');
+    expect(fleetWithHelperOwn).toContain('HDVAN1');
+    const driversWithHelperOwn = await (await admin.request('/drivers')).text();
+    expect(driversWithHelperOwn).toContain('HD01');
+    expect(driversWithHelperOwn).toContain('HDVAN1');
+    expect((await admin.request('/drivers/3/registration/approved?preview=1')).status).toBe(200);
+
     const weekMon = weekStart(today);
     const yesterday = offsetDay(weekMon, -1);
 

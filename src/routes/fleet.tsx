@@ -20,6 +20,7 @@ import { sealToR2, unsealFromR2 } from '../lib/crypto';
 import { readValidatedPhoto, validYearForVehicle, type ParsedPhoto } from '../lib/validation';
 import { getClientIp, stationAllowed, type AppContext, type AppVariables } from '../services/auth';
 import { recordAudit } from '../services/audit';
+import { syncDriverOwnVanName } from '../services/own-vans';
 import { Layout } from '../views/layout';
 import { Alert, Badge, Card, DataTable, Field, PrimaryButton } from '../views/ui';
 
@@ -119,7 +120,7 @@ fleetRoutes.get('/fleet', async (c) => {
   const today = dayNow();
   const defaultSunday = weekdayIndex(today) === 6 ? today : offsetDay(weekStart(today), -1);
 
-  const [vansRes, ownedVansRes, mileageAllRes, repairsAllRes, lastOilRes] = await c.env.DB.batch([
+  const [vansRes, ownedVansRes, eligibleDriversRes, mileageAllRes, repairsAllRes, lastOilRes] = await c.env.DB.batch([
     user.isAdmin
       ? c.env.DB.prepare('SELECT * FROM fleet ORDER BY station, name')
       : c.env.DB.prepare('SELECT * FROM fleet WHERE station = ? ORDER BY name').bind(user.station),
@@ -139,6 +140,21 @@ fleetRoutes.get('/fleet', async (c) => {
            JOIN drivers d ON d.id = dv.driver_id
            WHERE dv.stage = 'approved' AND dv.choice = 'own' AND d.status != 'Quit' AND d.station = ?
            ORDER BY COALESCE(dv.van_name, d.name), d.name`,
+        ).bind(user.station),
+    user.isAdmin
+      ? c.env.DB.prepare(
+          `SELECT d.id, d.name, d.driver_code, d.station, dv.van_name
+           FROM drivers d
+           LEFT JOIN driver_vehicles dv ON dv.driver_id = d.id AND dv.stage = 'approved' AND dv.choice = 'own'
+           WHERE d.status != 'Quit'
+           ORDER BY d.station, d.name`,
+        )
+      : c.env.DB.prepare(
+          `SELECT d.id, d.name, d.driver_code, d.station, dv.van_name
+           FROM drivers d
+           LEFT JOIN driver_vehicles dv ON dv.driver_id = d.id AND dv.stage = 'approved' AND dv.choice = 'own'
+           WHERE d.status != 'Quit' AND d.station = ?
+           ORDER BY d.name`,
         ).bind(user.station),
     user.isAdmin
       ? c.env.DB.prepare(
@@ -168,7 +184,7 @@ fleetRoutes.get('/fleet', async (c) => {
              SELECT van_id, day, kind, odometer, notes, ROW_NUMBER() OVER (PARTITION BY van_id ORDER BY day DESC, id DESC) AS rn
              FROM fleet_repairs
            ) fr
-           WHERE fr.rn <= 12
+           WHERE fr.rn <= 10
            ORDER BY fr.van_id, fr.day DESC`,
         )
       : c.env.DB.prepare(
@@ -179,7 +195,7 @@ fleetRoutes.get('/fleet', async (c) => {
              JOIN fleet f ON f.id = r.van_id
              WHERE f.station = ?
            ) fr
-           WHERE fr.rn <= 12
+           WHERE fr.rn <= 10
            ORDER BY fr.van_id, fr.day DESC`,
         ).bind(user.station),
     user.isAdmin
@@ -206,6 +222,13 @@ fleetRoutes.get('/fleet', async (c) => {
 
   const vans = vansRes.results as FleetRow[];
   const ownedVans = ownedVansRes.results as OwnedVanRow[];
+  const eligibleDrivers = eligibleDriversRes.results as {
+    id: number;
+    name: string;
+    driver_code: string;
+    station: Station;
+    van_name: string | null;
+  }[];
   const mileageAllRows = mileageAllRes.results as (MileageRow & { van_id: number })[];
   const repairsAllRows = repairsAllRes.results as (RepairRow & { van_id: number })[];
   const lastOilRows = lastOilRes.results as { van_id: number; odometer: number }[];
@@ -665,36 +688,57 @@ fleetRoutes.get('/fleet', async (c) => {
         </div>
       )}
 
-      <details open={vans.length === 0} class="group rounded-2xl border border-slate-200/90 bg-white shadow-xs">
+      <details data-add-van-details open={vans.length === 0} class="group rounded-2xl border border-slate-200/90 bg-white shadow-xs">
         <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-5 py-4 text-base font-bold text-slate-900 hover:bg-slate-50/70">
-          <span>Add Company or Rental Van</span>
+          <span>Add Company, Rental, or Driver Van</span>
           <span class="text-xs font-semibold text-brand-700 group-open:hidden">+ Add Van</span>
           <span class="hidden text-xs font-semibold text-slate-500 group-open:inline">Hide Form</span>
         </summary>
         <form method="post" action="/fleet" enctype="multipart/form-data" data-fleet-ownership-form class="grid items-start gap-4 border-t border-slate-200 p-5 sm:grid-cols-2 lg:grid-cols-4 sm:p-6">
-          <Field label="Van Name" required>
-            <input name="name" type="text" required maxlength={120} placeholder="e.g. Ottawa Van 1" />
-          </Field>
-          <Field label="Station" required>
-            <select name="station">
-              {(user.isAdmin ? STATIONS : [user.station!]).map((s) => (
-                <option value={s}>{s}</option>
-              ))}
-            </select>
-          </Field>
           <Field label="Ownership" required>
             <select name="ownership">
               <option value="Company">Company</option>
               <option value="Rental">Rental</option>
+              <option value="Own">Driver Van (Own)</option>
             </select>
           </Field>
-          <Field label="Vehicle Type" required>
-            <select name="vehicle_type">
-              {VEHICLE_TYPES.map((vt) => (
-                <option value={vt}>{vt}</option>
-              ))}
-            </select>
-          </Field>
+          <div data-driver-van-only class="hidden sm:col-span-2 lg:col-span-3">
+            <Field label="Select Driver" required hint="Auto-named from driver initials (e.g. AK01) and tagged to their profile">
+              <select name="driver_id" data-driver-van-required="1">
+                <option value="">Select driver...</option>
+                {eligibleDrivers.map((drv) => (
+                  <option value={String(drv.id)}>
+                    {drv.name} · {drv.station}
+                    {drv.driver_code ? ` (${drv.driver_code})` : ''}
+                    {drv.van_name ? ` — current: ${drv.van_name}` : ''}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          <div data-fleet-van-only>
+            <Field label="Van Name" required>
+              <input name="name" type="text" data-fleet-van-required="1" required maxlength={120} placeholder="e.g. Ottawa Van 1" />
+            </Field>
+          </div>
+          <div data-fleet-van-only>
+            <Field label="Station" required>
+              <select name="station">
+                {(user.isAdmin ? STATIONS : [user.station!]).map((s) => (
+                  <option value={s}>{s}</option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          <div data-fleet-van-only>
+            <Field label="Vehicle Type" required>
+              <select name="vehicle_type">
+                {VEHICLE_TYPES.map((vt) => (
+                  <option value={vt}>{vt}</option>
+                ))}
+              </select>
+            </Field>
+          </div>
           <Field label="Year" required>
             <input name="year" type="number" min={1900} max={2100} required />
           </Field>
@@ -726,11 +770,15 @@ fleetRoutes.get('/fleet', async (c) => {
               <input name="rental_cost" type="number" step="0.01" min="0" max="9999999" data-rental-required="1" placeholder="e.g. 1250.00" />
             </Field>
           </div>
-          <Field label="Registration Photo" required className="sm:col-span-2 lg:col-span-3">
-            <input name="registration" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" required />
+          <Field
+            label="Registration Photo"
+            hint="Required for Company/Rental; optional for Driver Van (upload now or later)"
+            className="sm:col-span-2 lg:col-span-3"
+          >
+            <input name="registration" type="file" data-fleet-van-required="1" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" required />
           </Field>
           <div class="flex justify-end border-t border-slate-100 pt-3 sm:col-span-2 lg:col-span-4">
-            <PrimaryButton label="Add Fleet Van" className="w-full sm:w-auto" />
+            <PrimaryButton label="Add Van" className="w-full sm:w-auto" />
           </div>
         </form>
       </details>
@@ -1049,6 +1097,32 @@ fleetRoutes.get('/fleet', async (c) => {
                               Open Driver Profile
                             </a>
                           </div>
+
+                          <details class="mt-3 rounded-lg border border-slate-200 bg-slate-50/60 p-3 text-sm">
+                            <summary class="cursor-pointer font-semibold text-slate-900">Edit Driver Van / Upload Registration</summary>
+                            <form method="post" action="/fleet" enctype="multipart/form-data" class="mt-3 grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                              <input type="hidden" name="ownership" value="Own" />
+                              <input type="hidden" name="driver_id" value={String(d.driver_id)} />
+                              <Field label="Year" required>
+                                <input name="year" type="number" min={1900} max={2100} required value={d.year ? String(d.year) : ''} />
+                              </Field>
+                              <Field label="Make" required>
+                                <input name="make" type="text" required maxlength={60} value={d.make ?? ''} />
+                              </Field>
+                              <Field label="Model" required>
+                                <input name="model" type="text" required maxlength={60} value={d.model ?? ''} />
+                              </Field>
+                              <Field label="Plate" required>
+                                <input name="plate" type="text" required maxlength={15} value={d.plate ?? ''} />
+                              </Field>
+                              <Field label="Registration Photo (optional)" className="sm:col-span-2 lg:col-span-4">
+                                <input name="registration" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" />
+                              </Field>
+                              <div class="flex justify-end border-t border-slate-100 pt-3 sm:col-span-2 lg:col-span-4">
+                                <PrimaryButton label="Save Driver Van" className="w-full sm:w-auto" />
+                              </div>
+                            </form>
+                          </details>
                         </div>
                       </div>
                     </section>
@@ -1075,10 +1149,89 @@ async function handleSaveFleet(c: AppContext, id: number | null) {
 
   const formData = await c.req.formData();
   const str = (k: string) => String(formData.get(k) ?? '').trim();
+  const ownershipRaw = str('ownership');
+
+  // Driver-owned van tagged directly to a driver profile (stored in driver_vehicles as approved own van)
+  if (!id && ownershipRaw === 'Own') {
+    const driverId = Number(str('driver_id'));
+    const make = str('make');
+    const model = str('model');
+    const yearVal = validYearForVehicle(str('year'));
+    const plate = str('plate').toUpperCase();
+
+    if (!Number.isInteger(driverId) || driverId <= 0 || !make || make.length > 60 || !model || model.length > 60 || yearVal === null || !plate || plate.length > 15) {
+      return c.redirect('/fleet?error=' + encodeURIComponent('Select a driver and enter valid year, make, model, and plate.'));
+    }
+
+    const driver = await c.env.DB.prepare("SELECT id, name, station, status FROM drivers WHERE id = ? AND status != 'Quit'")
+      .bind(driverId)
+      .first<{ id: number; name: string; station: Station; status: string }>();
+    if (!driver || !stationAllowed(user, driver.station)) {
+      return c.redirect('/fleet?error=' + encodeURIComponent('Selected driver is unavailable at your station.'));
+    }
+
+    let photo: ParsedPhoto | null = null;
+    try {
+      photo = await readValidatedPhoto(formData.get('registration'));
+    } catch (err) {
+      return c.redirect('/fleet?error=' + encodeURIComponent(err instanceof Error ? err.message : 'Invalid registration photo.'));
+    }
+
+    const prevVehicle = await c.env.DB.prepare(
+      "SELECT format, r2_key FROM driver_vehicles WHERE driver_id = ? AND stage = 'approved'",
+    )
+      .bind(driver.id)
+      .first<{ format: string | null; r2_key: string | null }>();
+
+    let nextFormat = prevVehicle?.format ?? null;
+    let nextR2Key = prevVehicle?.r2_key ?? null;
+    if (photo) {
+      nextR2Key = `drivers/${driver.id}/registration-approved-${Date.now()}.${photo.format}`;
+      nextFormat = photo.format;
+      await sealToR2(c.env.FILES, nextR2Key, photo.bytes, `${driver.id}/registration`, c.env.DATA_KEY);
+      if (prevVehicle?.r2_key) {
+        await c.env.FILES.delete(prevVehicle.r2_key).catch(() => {});
+      }
+    }
+
+    await c.env.DB.prepare(
+      `INSERT INTO driver_vehicles (driver_id, stage, choice, make, model, year, plate, format, r2_key)
+       VALUES (?, 'approved', 'own', ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(driver_id, stage) DO UPDATE SET
+         choice = 'own',
+         make = excluded.make,
+         model = excluded.model,
+         year = excluded.year,
+         plate = excluded.plate,
+         format = excluded.format,
+         r2_key = excluded.r2_key`,
+    )
+      .bind(driver.id, make, model, yearVal, plate, nextFormat, nextR2Key)
+      .run();
+
+    const vanCode = await syncDriverOwnVanName(c.env.DB, driver.id, driver.name, driver.status);
+
+    await recordAudit({
+      db: c.env.DB,
+      actorUserId: user.id,
+      actorUsername: user.username,
+      action: 'driver_own_van_saved',
+      targetType: 'driver',
+      targetId: driver.id,
+      station: driver.station,
+      details: { driverName: driver.name, vanName: vanCode, plate, year: yearVal, make, model },
+      ip: getClientIp(c),
+      dataKey: c.env.DATA_KEY,
+    });
+
+    return c.redirect(
+      `/fleet?success=${encodeURIComponent(`Driver van${vanCode ? ` (${vanCode})` : ''} saved for ${driver.name}.`)}#owned-${driver.id}`,
+    );
+  }
 
   const name = str('name');
   const station = str('station') as Station;
-  const ownership = str('ownership') as 'Company' | 'Rental';
+  const ownership = ownershipRaw as 'Company' | 'Rental';
   const vehicleType = str('vehicle_type') as VehicleType;
   const make = str('make');
   const model = str('model');

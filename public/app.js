@@ -981,21 +981,32 @@
     window.addEventListener('hashchange', syncFleetFromHash);
   }
 
-  // Fleet Add/Edit form: toggle Company vs Rental fields + auto-calculate Total Rented Days
+  // Fleet Add/Edit form: toggle Company, Rental, and Driver Van (Own) fields + auto-calculate Total Rented Days
   for (const form of document.querySelectorAll('form[data-fleet-ownership-form]')) {
     const ownershipSelect = form.querySelector('select[name="ownership"]');
     const companyOnly = form.querySelectorAll('[data-company-only]');
     const rentalOnly = form.querySelectorAll('[data-rental-only]');
+    const fleetVanOnly = form.querySelectorAll('[data-fleet-van-only]');
+    const driverVanOnly = form.querySelectorAll('[data-driver-van-only]');
     const rentalRequired = form.querySelectorAll('[data-rental-required]');
+    const fleetVanRequired = form.querySelectorAll('[data-fleet-van-required]');
+    const driverVanRequired = form.querySelectorAll('[data-driver-van-required]');
     const startInput = form.querySelector('input[data-rental-start]');
     const endInput = form.querySelector('input[data-rental-end]');
     const daysInput = form.querySelector('input[data-rental-days]');
 
     const syncOwnership = () => {
-      const isRental = ownershipSelect?.value === 'Rental';
-      for (const el of companyOnly) el.classList.toggle('hidden', isRental);
+      const mode = ownershipSelect?.value || 'Company';
+      const isCompany = mode === 'Company';
+      const isRental = mode === 'Rental';
+      const isOwn = mode === 'Own';
+      for (const el of companyOnly) el.classList.toggle('hidden', !isCompany);
       for (const el of rentalOnly) el.classList.toggle('hidden', !isRental);
+      for (const el of fleetVanOnly) el.classList.toggle('hidden', isOwn);
+      for (const el of driverVanOnly) el.classList.toggle('hidden', !isOwn);
       for (const el of rentalRequired) el.required = isRental;
+      for (const el of fleetVanRequired) el.required = !isOwn;
+      for (const el of driverVanRequired) el.required = isOwn;
     };
 
     const syncDays = () => {
@@ -1012,4 +1023,22 @@
     endInput?.addEventListener('change', syncDays);
     syncOwnership();
   }
+
+  const syncAddDriverVanHash = () => {
+    const rawHash = (window.location.hash || '').replace(/^#/, '');
+    const m = /^add-driver-van-(\d+)$/.exec(rawHash);
+    if (!m) return;
+    const addDetails = document.querySelector('details[data-add-van-details]');
+    const form = addDetails?.querySelector('form[data-fleet-ownership-form]');
+    const ownershipSelect = form?.querySelector('select[name="ownership"]');
+    const driverSelect = form?.querySelector('select[name="driver_id"]');
+    if (!addDetails || !ownershipSelect || !driverSelect) return;
+    addDetails.open = true;
+    ownershipSelect.value = 'Own';
+    ownershipSelect.dispatchEvent(new Event('change'));
+    driverSelect.value = m[1];
+    addDetails.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  syncAddDriverVanHash();
+  window.addEventListener('hashchange', syncAddDriverVanHash);
 })();

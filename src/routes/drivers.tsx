@@ -299,10 +299,20 @@ function DriverExpandedPanel({
         <p class="text-xs text-slate-500">Driver licence photos: not on file.</p>
       )}
 
-      {bundle.approvedVehicle && (
+      {bundle.approvedVehicle ? (
         <div class="rounded-xl border border-slate-200 bg-white p-3 text-sm">
           {bundle.approvedVehicle.choice === 'rental' ? (
-            <strong>Approved Vehicle Preference: Flyvan rental requested</strong>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <strong>Approved Vehicle Preference: Flyvan rental requested</strong>
+              {d.status !== 'Quit' && (
+                <a
+                  href={`/fleet#add-driver-van-${d.id}`}
+                  class="inline-flex items-center rounded-lg border border-brand-200 bg-brand-50 px-3 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-100"
+                >
+                  + Add Driver Van on Fleet →
+                </a>
+              )}
+            </div>
           ) : (
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="flex flex-wrap items-center gap-1.5">
@@ -317,6 +327,14 @@ function DriverExpandedPanel({
                   · Plate <span class="font-mono font-semibold">{bundle.approvedVehicle.plate}</span>
                 </span>
               </span>
+              {d.status !== 'Quit' && (
+                <a
+                  href={`/fleet#owned-${d.id}`}
+                  class="inline-flex items-center rounded-lg border border-brand-200 bg-brand-50 px-3 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-100"
+                >
+                  View in Fleet →
+                </a>
+              )}
               {bundle.approvedVehicle.r2_key && (
                 <div class="mt-3 flex flex-wrap items-center gap-3">
                   {bundle.approvedVehicle.format === 'heic' ? (
@@ -364,6 +382,18 @@ function DriverExpandedPanel({
             </div>
           )}
         </div>
+      ) : (
+        d.status !== 'Quit' && (
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3 text-sm">
+            <span class="text-xs text-slate-500">No personal vehicle on file.</span>
+            <a
+              href={`/fleet#add-driver-van-${d.id}`}
+              class="inline-flex items-center rounded-lg border border-brand-200 bg-brand-50 px-3 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-100"
+            >
+              + Add Driver Van on Fleet →
+            </a>
+          </div>
+        )
       )}
 
       <div class="rounded-xl border border-slate-200 bg-white p-3 text-sm">
