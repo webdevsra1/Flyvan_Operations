@@ -590,7 +590,7 @@ function DriverExpandedPanel({
       )}
 
       <details class="rounded-xl border border-slate-200 bg-white p-4">
-        <summary class="cursor-pointer text-sm font-bold text-slate-900">Edit Driver Record Directly</summary>
+        <summary class="cursor-pointer text-sm font-bold text-slate-900">Edit Driver</summary>
         <form method="post" action={prefix} class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Name" required>
             <input name="name" type="text" required maxlength={120} value={d.name} />
