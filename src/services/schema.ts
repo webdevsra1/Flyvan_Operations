@@ -39,7 +39,8 @@ export async function ensureSchema(db: D1Database): Promise<void> {
     const hasContractsEmailed = (driverCols.results as { name: string }[]).some(
       (col) => col.name === 'contracts_emailed_at',
     );
-    const hasVanName = (vehicleCols.results as { name: string }[]).some((col) => col.name === 'van_name');
+    const vehicleColNames = new Set((vehicleCols.results as { name: string }[]).map((col) => col.name));
+    const hasVanName = vehicleColNames.has('van_name');
     const upgrades: D1PreparedStatement[] = [];
     if (!hasActive) {
       upgrades.push(db.prepare('ALTER TABLE fleet ADD COLUMN active INTEGER NOT NULL DEFAULT 1'));
@@ -56,11 +57,23 @@ export async function ensureSchema(db: D1Database): Promise<void> {
     if (!fleetColNames.has('rental_cost_cents')) {
       upgrades.push(db.prepare('ALTER TABLE fleet ADD COLUMN rental_cost_cents INTEGER'));
     }
+    if (!fleetColNames.has('insurance_expiry')) {
+      upgrades.push(db.prepare('ALTER TABLE fleet ADD COLUMN insurance_expiry TEXT'));
+    }
+    if (!fleetColNames.has('safety_expiry')) {
+      upgrades.push(db.prepare('ALTER TABLE fleet ADD COLUMN safety_expiry TEXT'));
+    }
     if (!hasContractsEmailed) {
       upgrades.push(db.prepare('ALTER TABLE drivers ADD COLUMN contracts_emailed_at TEXT'));
     }
     if (!hasVanName) {
       upgrades.push(db.prepare('ALTER TABLE driver_vehicles ADD COLUMN van_name TEXT'));
+    }
+    if (!vehicleColNames.has('insurance_expiry')) {
+      upgrades.push(db.prepare('ALTER TABLE driver_vehicles ADD COLUMN insurance_expiry TEXT'));
+    }
+    if (!vehicleColNames.has('safety_expiry')) {
+      upgrades.push(db.prepare('ALTER TABLE driver_vehicles ADD COLUMN safety_expiry TEXT'));
     }
     upgrades.push(db.prepare('CREATE INDEX IF NOT EXISTS idx_routes_day_driver ON routes(day, driver_id)'));
     upgrades.push(db.prepare('CREATE INDEX IF NOT EXISTS idx_availability_day_driver ON availability(day, driver_id)'));

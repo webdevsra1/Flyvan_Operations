@@ -54,6 +54,7 @@ dashboardRoutes.get('/', async (c) => {
   const stationsToCheck = user.isAdmin ? [...STATIONS] : [user.station!];
 
   const rentalRemindCutoff = offsetDay(today, 7);
+  const expiryRemindCutoff = offsetDay(today, 30);
 
   const [
     activeDriversRes,
@@ -62,6 +63,7 @@ dashboardRoutes.get('/', async (c) => {
     incompleteDriversRes,
     oilVansRes,
     expiringRentalsRes,
+    expiringDocsRes,
     prevReviewsRes,
     prevRouteCountsRes,
     prevEventCountsRes,
@@ -124,6 +126,39 @@ dashboardRoutes.get('/', async (c) => {
            WHERE ownership = 'Rental' AND active = 1 AND station = ? AND rental_end_date IS NOT NULL AND rental_end_date <= ?
            ORDER BY rental_end_date ASC`,
         ).bind(user.station, rentalRemindCutoff),
+    user.isAdmin
+      ? c.env.DB.prepare(
+          `SELECT ('van-' || id) AS target_hash, name AS label, station, insurance_expiry, safety_expiry
+           FROM fleet
+           WHERE active = 1
+             AND ((insurance_expiry IS NOT NULL AND insurance_expiry <= ?)
+               OR (safety_expiry IS NOT NULL AND safety_expiry <= ?))
+           UNION ALL
+           SELECT ('owned-' || d.id) AS target_hash,
+                  (COALESCE(dv.van_name, 'Own Van') || ' (' || d.name || ')') AS label,
+                  d.station, dv.insurance_expiry, dv.safety_expiry
+           FROM driver_vehicles dv
+           JOIN drivers d ON d.id = dv.driver_id
+           WHERE dv.stage = 'approved' AND dv.choice = 'own' AND d.status NOT IN ('Quit', 'Inactive')
+             AND ((dv.insurance_expiry IS NOT NULL AND dv.insurance_expiry <= ?)
+               OR (dv.safety_expiry IS NOT NULL AND dv.safety_expiry <= ?))`,
+        ).bind(expiryRemindCutoff, expiryRemindCutoff, expiryRemindCutoff, expiryRemindCutoff)
+      : c.env.DB.prepare(
+          `SELECT ('van-' || id) AS target_hash, name AS label, station, insurance_expiry, safety_expiry
+           FROM fleet
+           WHERE active = 1 AND station = ?
+             AND ((insurance_expiry IS NOT NULL AND insurance_expiry <= ?)
+               OR (safety_expiry IS NOT NULL AND safety_expiry <= ?))
+           UNION ALL
+           SELECT ('owned-' || d.id) AS target_hash,
+                  (COALESCE(dv.van_name, 'Own Van') || ' (' || d.name || ')') AS label,
+                  d.station, dv.insurance_expiry, dv.safety_expiry
+           FROM driver_vehicles dv
+           JOIN drivers d ON d.id = dv.driver_id
+           WHERE dv.stage = 'approved' AND dv.choice = 'own' AND d.status NOT IN ('Quit', 'Inactive') AND d.station = ?
+             AND ((dv.insurance_expiry IS NOT NULL AND dv.insurance_expiry <= ?)
+               OR (dv.safety_expiry IS NOT NULL AND dv.safety_expiry <= ?))`,
+        ).bind(user.station, expiryRemindCutoff, expiryRemindCutoff, user.station, expiryRemindCutoff, expiryRemindCutoff),
     c.env.DB.prepare('SELECT station, route_count, event_count FROM dispatch_reviews WHERE day = ?').bind(yesterday),
     c.env.DB.prepare('SELECT station, COUNT(*) AS n FROM routes WHERE day = ? GROUP BY station').bind(yesterday),
     c.env.DB.prepare('SELECT station, COUNT(*) AS n FROM route_events WHERE day = ? GROUP BY station').bind(yesterday),
@@ -139,6 +174,13 @@ dashboardRoutes.get('/', async (c) => {
     name: string;
     station: string;
     rental_end_date: string;
+  }[];
+  const expiringDocsRows = expiringDocsRes.results as {
+    target_hash: string;
+    label: string;
+    station: string;
+    insurance_expiry: string | null;
+    safety_expiry: string | null;
   }[];
   const prevReviewsRows = prevReviewsRes.results as { station: string; route_count: number; event_count: number }[];
   const prevRouteCountsRows = prevRouteCountsRes.results as { station: string; n: number }[];
@@ -196,6 +238,26 @@ dashboardRoutes.get('/', async (c) => {
       detail: expiringRentalsRows.map((rv) => `${rv.name} (${rv.station}, ends ${rv.rental_end_date})`).join(', '),
       href: `/fleet#edit-van-${expiringRentalsRows[0].id}`,
       tone: hasExpired ? 'rose' : 'amber',
+    });
+  }
+  if (expiringDocsRows.length > 0) {
+    const hasExpiredDoc = expiringDocsRows.some(
+      (d) =>
+        (d.insurance_expiry && d.insurance_expiry <= today) ||
+        (d.safety_expiry && d.safety_expiry <= today),
+    );
+    attention.push({
+      label: `${expiringDocsRows.length} vehicle${expiringDocsRows.length === 1 ? '' : 's'} with expiring or expired Insurance / Safety`,
+      detail: expiringDocsRows
+        .map((d) => {
+          const parts: string[] = [];
+          if (d.insurance_expiry && d.insurance_expiry <= expiryRemindCutoff) parts.push(`Ins ${d.insurance_expiry}`);
+          if (d.safety_expiry && d.safety_expiry <= expiryRemindCutoff) parts.push(`Safety ${d.safety_expiry}`);
+          return `${d.label} (${d.station}: ${parts.join(', ')})`;
+        })
+        .join(', '),
+      href: `/fleet#${expiringDocsRows[0].target_hash}`,
+      tone: hasExpiredDoc ? 'rose' : 'amber',
     });
   }
   if (sundayMissing.length > 0) {

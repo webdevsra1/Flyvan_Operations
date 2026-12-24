@@ -1147,12 +1147,24 @@
       });
     }
 
+    const overviewRows = Array.from(document.querySelectorAll('[data-fleet-overview-row]'));
+    const overviewCountEl = document.querySelector('[data-fleet-overview-count]');
+
     const applyAllFleetFilters = () => {
       const q = (fleetSearch?.value ?? '').trim().toLowerCase();
       let total = 0;
       for (const ctrl of sectionControllers) {
         total += ctrl.applySectionFilter(q, activeFleetStation);
       }
+      let overviewVisible = 0;
+      for (const row of overviewRows) {
+        const st = row.getAttribute('data-station') || '';
+        const text = row.getAttribute('data-search') || '';
+        const ok = (activeFleetStation === 'all' || st === activeFleetStation) && (!q || text.includes(q));
+        row.classList.toggle('hidden', !ok);
+        if (ok) overviewVisible += 1;
+      }
+      if (overviewCountEl) overviewCountEl.textContent = String(overviewVisible);
       if (fleetTotalCount) fleetTotalCount.textContent = String(total);
       syncStage(getActiveValue());
     };
@@ -1202,6 +1214,27 @@
       syncStage(val);
       return true;
     };
+
+    document.addEventListener('click', (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const backBtn = target.closest('[data-fleet-back]');
+      if (backBtn) {
+        for (const ctrl of sectionControllers) ctrl.clearSelection();
+        syncStage('');
+        if (window.location.hash) {
+          history.replaceState(null, '', window.location.pathname + window.location.search);
+        }
+        return;
+      }
+      const selectEl = target.closest('[data-fleet-select]');
+      if (selectEl) {
+        const val = selectEl.getAttribute('data-fleet-select') || '';
+        if (val && selectFleetValue(val)) {
+          fleetStage.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
+    });
 
     const syncFleetFromHash = () => {
       const rawHash = (window.location.hash || '').replace(/^#/, '');

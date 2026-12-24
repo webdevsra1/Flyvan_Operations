@@ -14,7 +14,7 @@ import {
   validDay,
   weekStart,
 } from '../src/lib/constants';
-import { rentalEndBadge } from '../src/routes/fleet';
+import { rentalEndBadge, vehicleExpiryBadge } from '../src/routes/fleet';
 import { sealBytes, sealText, unsealBytes, unsealText } from '../src/lib/crypto';
 import { invoiceMath } from '../src/services/invoices';
 import { extractRoutesWithVisionAI } from '../src/services/ocr';
@@ -37,6 +37,21 @@ describe('Core helpers, crypto, invoice math & Vision OCR parser', () => {
       text: 'Rental ends in 2 days (2026-12-25) — remember to modify rental',
       tone: 'amber',
       urgent: true,
+    });
+    expect(vehicleExpiryBadge('Insurance', null, '2026-12-23')).toBeNull();
+    expect(vehicleExpiryBadge('Insurance', '2026-12-20', '2026-12-23')).toMatchObject({
+      tone: 'red',
+      urgent: true,
+      daysLeft: -3,
+    });
+    expect(vehicleExpiryBadge('Safety', '2027-01-10', '2026-12-23')).toMatchObject({
+      tone: 'amber',
+      urgent: true,
+      daysLeft: 18,
+    });
+    expect(vehicleExpiryBadge('Insurance', '2027-06-01', '2026-12-23')).toMatchObject({
+      tone: 'green',
+      urgent: false,
     });
     expect(rentalEndBadge({ ownership: 'Rental', active: 1, rental_end_date: '2026-12-22' }, '2026-12-23')?.tone).toBe('red');
     expect(rentalEndBadge({ ownership: 'Rental', active: 1, rental_end_date: '2027-01-15' }, '2026-12-23')?.urgent).toBe(false);

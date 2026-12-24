@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import {
   REPAIR_TYPES,
   STATIONS,
+  VEHICLE_DAILY_RATES_CENTS,
   VEHICLE_TYPES,
   centsToDollars,
   dayDiff,
@@ -41,6 +42,8 @@ interface FleetRow {
   rental_end_date: string | null;
   rental_days: number | null;
   rental_cost_cents: number | null;
+  insurance_expiry: string | null;
+  safety_expiry: string | null;
   registration_format: string | null;
   registration_r2_key: string | null;
   active: number;
@@ -84,6 +87,50 @@ export function rentalEndBadge(
   };
 }
 
+export function vehicleExpiryBadge(
+  label: 'Insurance' | 'Safety',
+  day: string | null | undefined,
+  today: string,
+): { text: string; shortText: string; tone: 'red' | 'amber' | 'green'; urgent: boolean; daysLeft: number } | null {
+  if (!day || !validDay(day)) return null;
+  const daysLeft = dayDiff(today, day);
+  if (daysLeft < 0) {
+    const ago = Math.abs(daysLeft);
+    return {
+      text: `${label} expired ${ago} day${ago === 1 ? '' : 's'} ago (${day})`,
+      shortText: `${label} expired`,
+      tone: 'red',
+      urgent: true,
+      daysLeft,
+    };
+  }
+  if (daysLeft === 0) {
+    return {
+      text: `${label} expires today (${day})`,
+      shortText: `${label} due today`,
+      tone: 'red',
+      urgent: true,
+      daysLeft,
+    };
+  }
+  if (daysLeft <= 30) {
+    return {
+      text: `${label} expires in ${daysLeft} day${daysLeft === 1 ? '' : 's'} (${day})`,
+      shortText: `${label} ${daysLeft}d`,
+      tone: 'amber',
+      urgent: true,
+      daysLeft,
+    };
+  }
+  return {
+    text: `${label} valid until ${day}`,
+    shortText: `${label} ${day}`,
+    tone: 'green',
+    urgent: false,
+    daysLeft,
+  };
+}
+
 interface MileageRow {
   day: string;
   odometer: number;
@@ -94,6 +141,12 @@ interface RepairRow {
   kind: string;
   odometer: number;
   notes: string;
+}
+
+interface RentalUsageRow {
+  van_id: number;
+  route_count: number;
+  dispatched_days: number;
 }
 
 interface OwnedVanRow {
@@ -109,6 +162,8 @@ interface OwnedVanRow {
   model: string | null;
   year: number | null;
   plate: string | null;
+  insurance_expiry: string | null;
+  safety_expiry: string | null;
   format: string | null;
   r2_key: string | null;
 }
@@ -120,14 +175,14 @@ fleetRoutes.get('/fleet', async (c) => {
   const today = dayNow();
   const defaultSunday = weekdayIndex(today) === 6 ? today : offsetDay(weekStart(today), -1);
 
-  const [vansRes, ownedVansRes, eligibleDriversRes, mileageAllRes, repairsAllRes, lastOilRes] = await c.env.DB.batch([
+  const [vansRes, ownedVansRes, eligibleDriversRes, mileageAllRes, repairsAllRes, lastOilRes, rentalUsageRes] = await c.env.DB.batch([
     user.isAdmin
       ? c.env.DB.prepare('SELECT * FROM fleet ORDER BY station, name')
       : c.env.DB.prepare('SELECT * FROM fleet WHERE station = ? ORDER BY name').bind(user.station),
     user.isAdmin
       ? c.env.DB.prepare(
           `SELECT d.id AS driver_id, d.name, d.driver_code, d.phone, d.email, d.station, d.status,
-                  dv.van_name, dv.make, dv.model, dv.year, dv.plate, dv.format, dv.r2_key
+                  dv.van_name, dv.make, dv.model, dv.year, dv.plate, dv.insurance_expiry, dv.safety_expiry, dv.format, dv.r2_key
            FROM driver_vehicles dv
            JOIN drivers d ON d.id = dv.driver_id
            WHERE dv.stage = 'approved' AND dv.choice = 'own' AND d.status != 'Quit'
@@ -135,7 +190,7 @@ fleetRoutes.get('/fleet', async (c) => {
         )
       : c.env.DB.prepare(
           `SELECT d.id AS driver_id, d.name, d.driver_code, d.phone, d.email, d.station, d.status,
-                  dv.van_name, dv.make, dv.model, dv.year, dv.plate, dv.format, dv.r2_key
+                  dv.van_name, dv.make, dv.model, dv.year, dv.plate, dv.insurance_expiry, dv.safety_expiry, dv.format, dv.r2_key
            FROM driver_vehicles dv
            JOIN drivers d ON d.id = dv.driver_id
            WHERE dv.stage = 'approved' AND dv.choice = 'own' AND d.status != 'Quit' AND d.station = ?
@@ -217,6 +272,33 @@ fleetRoutes.get('/fleet', async (c) => {
              WHERE r.kind = 'Oil change' AND f.station = ?
            ) fo
            WHERE fo.rn = 1`,
+         ).bind(user.station),
+    user.isAdmin
+      ? c.env.DB.prepare(
+          `SELECT f.id AS van_id,
+                  COUNT(u.day) AS route_count,
+                  COUNT(DISTINCT u.day) AS dispatched_days
+           FROM fleet f
+           JOIN (
+             SELECT van_id, day FROM routes WHERE van_id IS NOT NULL
+             UNION ALL
+             SELECT recipient_van_id AS van_id, day FROM route_events WHERE kind = 'Split' AND recipient_van_id IS NOT NULL
+           ) u ON u.van_id = f.id
+           WHERE f.ownership = 'Rental'
+           GROUP BY f.id`,
+        )
+      : c.env.DB.prepare(
+          `SELECT f.id AS van_id,
+                  COUNT(u.day) AS route_count,
+                  COUNT(DISTINCT u.day) AS dispatched_days
+           FROM fleet f
+           JOIN (
+             SELECT van_id, day FROM routes WHERE van_id IS NOT NULL
+             UNION ALL
+             SELECT recipient_van_id AS van_id, day FROM route_events WHERE kind = 'Split' AND recipient_van_id IS NOT NULL
+           ) u ON u.van_id = f.id
+           WHERE f.ownership = 'Rental' AND f.station = ?
+           GROUP BY f.id`,
         ).bind(user.station),
   ]);
 
@@ -232,7 +314,14 @@ fleetRoutes.get('/fleet', async (c) => {
   const mileageAllRows = mileageAllRes.results as (MileageRow & { van_id: number })[];
   const repairsAllRows = repairsAllRes.results as (RepairRow & { van_id: number })[];
   const lastOilRows = lastOilRes.results as { van_id: number; odometer: number }[];
+  const rentalUsageRows = rentalUsageRes.results as RentalUsageRow[];
   const lastOilByVan = new Map(lastOilRows.map((r) => [r.van_id, r.odometer]));
+  const rentalUsageByVan = new Map(
+    rentalUsageRows.map((r) => [
+      r.van_id,
+      { routeCount: Number(r.route_count), dispatchedDays: Number(r.dispatched_days) },
+    ]),
+  );
 
   const mileageByVan = new Map<number, MileageRow[]>();
   for (const m of mileageAllRows) {
@@ -264,6 +353,8 @@ fleetRoutes.get('/fleet', async (c) => {
       latestMileage && baseline !== null && baseline !== undefined ? latestMileage.odometer - baseline : null;
     const missingSunday =
       v.active === 1 && v.ownership === 'Company' && isSunday && !mileage.some((m) => m.day === today);
+    const insBadge = vehicleExpiryBadge('Insurance', v.insurance_expiry, today);
+    const safetyBadge = vehicleExpiryBadge('Safety', v.safety_expiry, today);
 
     return {
       van: v,
@@ -272,6 +363,9 @@ fleetRoutes.get('/fleet', async (c) => {
       latestMileage,
       distance,
       missingSunday,
+      insBadge,
+      safetyBadge,
+      rentalUsage: rentalUsageByVan.get(v.id) ?? { routeCount: 0, dispatchedDays: 0 },
     };
   });
 
@@ -290,12 +384,54 @@ fleetRoutes.get('/fleet', async (c) => {
   const rentalVans = visibleVans.filter((item) => item.van.ownership === 'Rental');
   const companyOilDueCount = companyVans.filter((x) => x.distance !== null && x.distance >= 6000).length;
   const companySundayMissingCount = companyVans.filter((x) => x.missingSunday).length;
+  const activeCompanyVans = vanDetails
+    .filter((item) => item.van.ownership === 'Company' && item.van.active === 1)
+    .sort((a, b) => Number(b.missingSunday) - Number(a.missingSunday) || a.van.name.localeCompare(b.van.name));
   const rentalUrgentCount = rentalVans.filter((x) => Boolean(rentalEndBadge(x.van, today)?.urgent)).length;
   const rentalReminders = vanDetails
     .map((item) => ({ van: item.van, badge: rentalEndBadge(item.van, today) }))
     .filter((entry): entry is { van: FleetRow; badge: NonNullable<ReturnType<typeof rentalEndBadge>> } =>
       Boolean(entry.badge?.urgent),
     );
+  const expiryReminders: {
+    selectValue: string;
+    label: string;
+    station: Station;
+    badges: NonNullable<ReturnType<typeof vehicleExpiryBadge>>[];
+    hasExpired: boolean;
+  }[] = [];
+  for (const item of vanDetails) {
+    if (item.van.active !== 1) continue;
+    const badges = [item.insBadge, item.safetyBadge].filter(
+      (b): b is NonNullable<ReturnType<typeof vehicleExpiryBadge>> => Boolean(b?.urgent),
+    );
+    if (badges.length > 0) {
+      expiryReminders.push({
+        selectValue: `van-${item.van.id}`,
+        label: item.van.name,
+        station: item.van.station,
+        badges,
+        hasExpired: badges.some((b) => b.daysLeft <= 0),
+      });
+    }
+  }
+  for (const d of ownedVans) {
+    if (d.status === 'Inactive') continue;
+    const insBadge = vehicleExpiryBadge('Insurance', d.insurance_expiry, today);
+    const safetyBadge = vehicleExpiryBadge('Safety', d.safety_expiry, today);
+    const badges = [insBadge, safetyBadge].filter(
+      (b): b is NonNullable<ReturnType<typeof vehicleExpiryBadge>> => Boolean(b?.urgent),
+    );
+    if (badges.length > 0) {
+      expiryReminders.push({
+        selectValue: `owned-${d.driver_id}`,
+        label: `${d.van_name || 'Own Van'} (${d.name})`,
+        station: d.station,
+        badges,
+        hasExpired: badges.some((b) => b.daysLeft <= 0),
+      });
+    }
+  }
   const visibleOwnedVans =
     statusFilter === 'active'
       ? ownedVans.filter((d) => d.status !== 'Inactive')
@@ -304,10 +440,19 @@ fleetRoutes.get('/fleet', async (c) => {
         : ownedVans;
 
   const renderFleetVanDetail = (
-    { van: v, mileage, repairs, latestMileage, distance, missingSunday }: (typeof vanDetails)[number],
+    { van: v, mileage, repairs, latestMileage, distance, missingSunday, insBadge, safetyBadge, rentalUsage }: (typeof vanDetails)[number],
     sectionKey: 'company' | 'rental',
   ) => {
     const rBadge = rentalEndBadge(v, today);
+    const dailyRateCents = VEHICLE_DAILY_RATES_CENTS[v.vehicle_type] ?? 0;
+    const billedRecoveryCents = rentalUsage.dispatchedDays * dailyRateCents;
+    const netRoiCents = v.rental_cost_cents !== null ? billedRecoveryCents - v.rental_cost_cents : null;
+    const costPerDispatchedDayCents =
+      v.rental_cost_cents !== null && rentalUsage.dispatchedDays > 0
+        ? Math.round(v.rental_cost_cents / rentalUsage.dispatchedDays)
+        : null;
+    const utilizationPct =
+      v.rental_days && v.rental_days > 0 ? Math.min(100, Math.round((rentalUsage.dispatchedDays / v.rental_days) * 100)) : null;
     return (
       <section
         id={`van-${v.id}`}
@@ -315,6 +460,19 @@ fleetRoutes.get('/fleet', async (c) => {
         data-fleet-value={`van-${v.id}`}
         class="hidden"
       >
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <button
+            type="button"
+            data-fleet-back
+            class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+          >
+            ← All Vehicles Overview
+          </button>
+          <div class="flex flex-wrap items-center gap-1.5">
+            {insBadge && <Badge text={insBadge.text} tone={insBadge.tone} />}
+            {safetyBadge && <Badge text={safetyBadge.text} tone={safetyBadge.tone} />}
+          </div>
+        </div>
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div class="flex flex-wrap items-center gap-2">
@@ -474,6 +632,59 @@ fleetRoutes.get('/fleet', async (c) => {
               </dd>
             </div>
           </dl>
+
+          <div class="rounded-lg border border-brand-200/80 bg-brand-50/40 p-3 text-xs">
+            <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <span class="font-bold uppercase tracking-wider text-brand-900">Rental ROI Summary</span>
+              <span class="text-slate-600">
+                Vehicle rate: <strong>{formatMoney(dailyRateCents)}/day</strong> ({v.vehicle_type})
+              </span>
+            </div>
+            <dl class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div>
+                <dt class="font-semibold uppercase tracking-wide text-slate-500">Routes Covered</dt>
+                <dd class="mt-0.5 text-sm font-semibold text-slate-900">
+                  {rentalUsage.routeCount} route{rentalUsage.routeCount === 1 ? '' : 's'}
+                </dd>
+              </div>
+              <div>
+                <dt class="font-semibold uppercase tracking-wide text-slate-500">Dispatched Days</dt>
+                <dd class="mt-0.5 text-sm font-semibold text-slate-900">
+                  {rentalUsage.dispatchedDays} day{rentalUsage.dispatchedDays === 1 ? '' : 's'}
+                  {utilizationPct !== null ? (
+                    <span class="ml-1.5 text-xs font-normal text-slate-500">({utilizationPct}% util.)</span>
+                  ) : null}
+                </dd>
+              </div>
+              <div>
+                <dt class="font-semibold uppercase tracking-wide text-slate-500">Vehicle Recovery</dt>
+                <dd class="mt-0.5 text-sm font-semibold text-slate-900">
+                  {formatMoney(billedRecoveryCents)}
+                  {costPerDispatchedDayCents !== null ? (
+                    <span class="ml-1.5 text-xs font-normal text-slate-500">
+                      (cost {formatMoney(costPerDispatchedDayCents)}/active day)
+                    </span>
+                  ) : null}
+                </dd>
+              </div>
+              <div>
+                <dt class="font-semibold uppercase tracking-wide text-slate-500">Net vs. Rental Cost</dt>
+                <dd
+                  class={`mt-0.5 text-sm font-bold ${
+                    netRoiCents === null
+                      ? 'text-slate-900'
+                      : netRoiCents >= 0
+                        ? 'text-emerald-700'
+                        : 'text-rose-700'
+                  }`}
+                >
+                  {netRoiCents === null
+                    ? '—'
+                    : `${netRoiCents >= 0 ? '+' : '−'}${formatMoney(Math.abs(netRoiCents))}`}
+                </dd>
+              </div>
+            </dl>
+          </div>
         </div>
       )}
 
@@ -555,6 +766,12 @@ fleetRoutes.get('/fleet', async (c) => {
             </Field>
             <Field label="Plate" required>
               <input name="plate" type="text" required maxlength={15} value={v.plate} />
+            </Field>
+            <Field label="Insurance Expiry">
+              <input name="insurance_expiry" type="date" value={v.insurance_expiry ?? ''} />
+            </Field>
+            <Field label="Safety / Plate Expiry">
+              <input name="safety_expiry" type="date" value={v.safety_expiry ?? ''} />
             </Field>
             <div data-company-only class={v.ownership === 'Company' ? '' : 'hidden'}>
               <Field label="Last Oil Change (km)">
@@ -690,6 +907,37 @@ fleetRoutes.get('/fleet', async (c) => {
         </div>
       )}
 
+      {expiryReminders.length > 0 && (
+        <div
+          role="status"
+          class={`rounded-2xl border p-4 text-sm shadow-xs ${
+            expiryReminders.some((r) => r.hasExpired)
+              ? 'border-red-300 bg-red-50 text-red-950'
+              : 'border-amber-300 bg-amber-50 text-amber-950'
+          }`}
+        >
+          <p class="font-bold">Insurance &amp; Safety / Plate Expiry Alerts:</p>
+          <ul class="mt-2 space-y-1.5">
+            {expiryReminders.map((item) => (
+              <li class="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong>{item.label}</strong> ({item.station}) — {item.badges.map((b) => b.text).join(' · ')}
+                </span>
+                <button
+                  type="button"
+                  data-fleet-select={item.selectValue}
+                  class={`inline-flex items-center rounded-lg px-3 py-1 text-xs font-semibold text-white cursor-pointer ${
+                    item.hasExpired ? 'bg-red-700 hover:bg-red-800' : 'bg-amber-900 hover:bg-amber-800'
+                  }`}
+                >
+                  Inspect / Renew →
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <details data-add-van-details open={vans.length === 0} class="group rounded-2xl border border-slate-200/90 bg-white shadow-xs">
         <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-5 py-4 text-base font-bold text-slate-900 hover:bg-slate-50/70">
           <span>Add Company, Rental, or Driver Van</span>
@@ -753,6 +1001,12 @@ fleetRoutes.get('/fleet', async (c) => {
           <Field label="Plate" required>
             <input name="plate" type="text" required maxlength={15} autocapitalize="characters" />
           </Field>
+          <Field label="Insurance Expiry" hint="Optional · alerts 30 days prior">
+            <input name="insurance_expiry" type="date" />
+          </Field>
+          <Field label="Safety / Plate Expiry" hint="Optional · alerts 30 days prior">
+            <input name="safety_expiry" type="date" />
+          </Field>
           <div data-company-only>
             <Field label="Last Oil Change (km)" hint="Company vans only">
               <input name="oil_change_km" type="number" min={0} max={9999999} />
@@ -775,7 +1029,7 @@ fleetRoutes.get('/fleet', async (c) => {
           <Field
             label="Registration Photo"
             hint="Required for Company/Rental; optional for Driver Van (upload now or later)"
-            className="sm:col-span-2 lg:col-span-3"
+            className="sm:col-span-2 lg:col-span-2"
           >
             <input name="registration" type="file" data-fleet-van-required="1" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" required />
           </Field>
@@ -784,6 +1038,82 @@ fleetRoutes.get('/fleet', async (c) => {
           </div>
         </form>
       </details>
+
+      {activeCompanyVans.length > 0 && (
+        <details
+          data-bulk-mileage
+          open={isSunday && companySundayMissingCount > 0}
+          class="group rounded-2xl border border-slate-200/90 bg-white shadow-xs"
+        >
+          <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-5 py-4 text-base font-bold text-slate-900 hover:bg-slate-50/70">
+            <span class="flex flex-wrap items-center gap-2">
+              <span>Bulk Sunday Mileage Entry</span>
+              {companySundayMissingCount > 0 && (
+                <Badge text={`${companySundayMissingCount} missing today`} tone="amber" />
+              )}
+            </span>
+            <span class="text-xs font-semibold text-brand-700 group-open:hidden">Enter All Readings</span>
+            <span class="hidden text-xs font-semibold text-slate-500 group-open:inline">Hide Form</span>
+          </summary>
+          <form method="post" action="/fleet/mileage/bulk" class="space-y-4 border-t border-slate-200 p-5 sm:p-6">
+            <div class="flex flex-wrap items-end justify-between gap-3">
+              <Field label="Sunday Date" required hint="Applies to all filled odometer fields below">
+                <input name="day" type="date" required value={defaultSunday} />
+              </Field>
+              <p class="text-xs text-slate-500">Leave any van blank to skip it; readings must increase chronologically.</p>
+            </div>
+            <div class="overflow-x-auto rounded-xl border border-slate-200">
+              <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+                <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
+                  <tr>
+                    <th scope="col" class="px-3.5 py-2.5">Company Van</th>
+                    <th scope="col" class="px-3.5 py-2.5">Station</th>
+                    <th scope="col" class="px-3.5 py-2.5">Last Reading</th>
+                    <th scope="col" class="px-3.5 py-2.5">Status</th>
+                    <th scope="col" class="px-3.5 py-2.5">New Odometer (km)</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 bg-white">
+                  {activeCompanyVans.map(({ van: cv, latestMileage, missingSunday }) => (
+                    <tr>
+                      <td class="whitespace-nowrap px-3.5 py-2.5 font-semibold text-slate-900">{cv.name}</td>
+                      <td class="whitespace-nowrap px-3.5 py-2.5">
+                        <Badge text={cv.station} tone="purple" />
+                      </td>
+                      <td class="whitespace-nowrap px-3.5 py-2.5 text-xs text-slate-600">
+                        {latestMileage ? `${latestMileage.day} · ${latestMileage.odometer.toLocaleString('en-CA')} km` : 'No reading yet'}
+                      </td>
+                      <td class="whitespace-nowrap px-3.5 py-2.5">
+                        {missingSunday ? (
+                          <Badge text="Missing today" tone="amber" />
+                        ) : latestMileage?.day === today ? (
+                          <Badge text="Recorded today" tone="green" />
+                        ) : (
+                          <Badge text="Up to date" tone="slate" />
+                        )}
+                      </td>
+                      <td class="whitespace-nowrap px-3.5 py-2">
+                        <input
+                          name={`odometer_${cv.id}`}
+                          type="number"
+                          min={latestMileage ? latestMileage.odometer : 0}
+                          max={9999999}
+                          placeholder={latestMileage ? `≥ ${latestMileage.odometer}` : 'km'}
+                          aria-label={`${cv.name} Sunday odometer (km)`}
+                          class="control-sm w-36"
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div class="flex justify-end">
+              <PrimaryButton label="Save Bulk Mileage" />
+            </div>
+          </form>
+        </details>
+      )}
 
       {(vans.length > 0 || ownedVans.length > 0) && (
         <Card>
@@ -1003,8 +1333,146 @@ fleetRoutes.get('/fleet', async (c) => {
         data-fleet-detail-stage
         class="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs sm:p-6"
       >
-        <div data-fleet-placeholder class="py-4 text-center text-sm text-slate-500">
-          Select a van from <strong>Company Owned</strong>, <strong>Driver Owned</strong>, or <strong>Rental</strong> above to view details below.
+        <div data-fleet-placeholder class="space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-base font-bold text-slate-900">All Vehicles Overview</h3>
+              <p class="text-xs text-slate-500">
+                Click any row below or use the dropdown boxes above to inspect details, maintenance logs, or edit a vehicle.
+              </p>
+            </div>
+            <span class="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
+              <span data-fleet-overview-count>{visibleVans.length + visibleOwnedVans.length}</span> vehicle{visibleVans.length + visibleOwnedVans.length === 1 ? '' : 's'}
+            </span>
+          </div>
+
+          {visibleVans.length + visibleOwnedVans.length === 0 ? (
+            <p class="py-6 text-center text-sm text-slate-500">
+              No vehicles match this view yet. Open <strong>Add Company, Rental, or Driver Van</strong> above to add your first vehicle.
+            </p>
+          ) : (
+            <div class="overflow-x-auto rounded-xl border border-slate-200">
+              <table data-sort-table="1" data-fleet-overview-table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+                <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
+                  <tr>
+                    {['Van', 'Category', 'Station', 'Vehicle', 'Plate', 'Status & Alerts'].map((h, colIdx) => (
+                      <th scope="col" class="whitespace-nowrap px-3.5 py-2.5">
+                        <button
+                          type="button"
+                          data-sort-th={String(colIdx)}
+                          class="inline-flex items-center gap-1 font-semibold uppercase tracking-wider text-inherit hover:text-brand-700 cursor-pointer"
+                        >
+                          <span>{h}</span>
+                          <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-60">⇅</span>
+                        </button>
+                      </th>
+                    ))}
+                    <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-right">Details</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 bg-white">
+                  {visibleVans.map((item) => {
+                    const { van: v, distance, missingSunday, insBadge, safetyBadge } = item;
+                    const rBadge = rentalEndBadge(v, today);
+                    const categoryLabel = v.ownership === 'Company' ? 'Company Owned' : 'Rental';
+                    const searchStr = `${v.name} ${v.station} ${v.ownership} ${v.vehicle_type} ${v.make} ${v.model} ${v.plate}`.toLowerCase();
+                    return (
+                      <tr
+                        data-fleet-overview-row
+                        data-fleet-select={`van-${v.id}`}
+                        data-station={v.station.toLowerCase()}
+                        data-search={searchStr}
+                        class="cursor-pointer transition hover:bg-brand-50/40"
+                      >
+                        <td class="whitespace-nowrap px-3.5 py-2.5 font-semibold text-slate-900">{v.name}</td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5">
+                          <Badge text={categoryLabel} tone={v.ownership === 'Company' ? 'blue' : 'slate'} />
+                        </td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5">
+                          <Badge text={v.station} tone="purple" />
+                        </td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 text-slate-700">
+                          {v.year} {v.make} {v.model} · {v.vehicle_type}
+                        </td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 font-mono font-semibold text-slate-800">{v.plate}</td>
+                        <td class="px-3.5 py-2.5">
+                          <div class="flex flex-wrap gap-1">
+                            {v.active === 0 && <Badge text="Inactive" tone="red" />}
+                            {missingSunday && <Badge text="Sunday mileage missing" tone="amber" />}
+                            {v.ownership === 'Company' && distance !== null && distance >= 6000 && (
+                              <Badge text="Oil change due" tone="red" />
+                            )}
+                            {rBadge && rBadge.urgent && <Badge text={rBadge.tone === 'red' ? 'Rental ended' : 'Rental ending'} tone={rBadge.tone} />}
+                            {insBadge && <Badge text={insBadge.shortText} tone={insBadge.tone} />}
+                            {safetyBadge && <Badge text={safetyBadge.shortText} tone={safetyBadge.tone} />}
+                            {v.active === 1 &&
+                              !missingSunday &&
+                              !(v.ownership === 'Company' && distance !== null && distance >= 6000) &&
+                              !(rBadge && rBadge.urgent) &&
+                              !insBadge &&
+                              !safetyBadge && <Badge text="Active" tone="green" />}
+                          </div>
+                        </td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 text-right">
+                          <button
+                            type="button"
+                            data-fleet-select={`van-${v.id}`}
+                            class="inline-flex items-center rounded-lg border border-brand-200 bg-brand-50 px-2.5 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-100 cursor-pointer"
+                          >
+                            View →
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {visibleOwnedVans.map((d) => {
+                    const insBadge = vehicleExpiryBadge('Insurance', d.insurance_expiry, today);
+                    const safetyBadge = vehicleExpiryBadge('Safety', d.safety_expiry, today);
+                    const vehicleLabel = [d.year, d.make, d.model].filter(Boolean).join(' ') || '—';
+                    const searchStr = `${d.van_name ?? ''} ${d.name} ${d.driver_code ?? ''} ${d.station} own ${d.make ?? ''} ${d.model ?? ''} ${d.plate ?? ''}`.toLowerCase();
+                    return (
+                      <tr
+                        data-fleet-overview-row
+                        data-fleet-select={`owned-${d.driver_id}`}
+                        data-station={d.station.toLowerCase()}
+                        data-search={searchStr}
+                        class="cursor-pointer transition hover:bg-brand-50/40"
+                      >
+                        <td class="whitespace-nowrap px-3.5 py-2.5 font-mono font-bold text-brand-700">
+                          {d.van_name || 'Own Van'} <span class="font-sans text-xs font-normal text-slate-500">({d.name})</span>
+                        </td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5">
+                          <Badge text="Driver Owned" tone="slate" />
+                        </td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5">
+                          <Badge text={d.station} tone="purple" />
+                        </td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 text-slate-700">{vehicleLabel}</td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 font-mono font-semibold text-slate-800">{d.plate || '—'}</td>
+                        <td class="px-3.5 py-2.5">
+                          <div class="flex flex-wrap gap-1">
+                            {d.status === 'Inactive' && <Badge text="Inactive" tone="red" />}
+                            {insBadge && <Badge text={insBadge.shortText} tone={insBadge.tone} />}
+                            {safetyBadge && <Badge text={safetyBadge.shortText} tone={safetyBadge.tone} />}
+                            {d.status !== 'Inactive' && !insBadge && !safetyBadge && <Badge text="Active" tone="green" />}
+                          </div>
+                        </td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 text-right">
+                          <button
+                            type="button"
+                            data-fleet-select={`owned-${d.driver_id}`}
+                            class="inline-flex items-center rounded-lg border border-brand-200 bg-brand-50 px-2.5 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-100 cursor-pointer"
+                          >
+                            View →
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
         {companyVans.map((item) => renderFleetVanDetail(item, 'company'))}
@@ -1013,6 +1481,8 @@ fleetRoutes.get('/fleet', async (c) => {
           const vehicleLabel = [d.year, d.make, d.model].filter(Boolean).join(' ') || '—';
           const canPreview = Boolean(d.r2_key && d.format && ['jpg', 'png', 'heic'].includes(d.format));
           const isHeic = d.format === 'heic';
+          const insBadge = vehicleExpiryBadge('Insurance', d.insurance_expiry, today);
+          const safetyBadge = vehicleExpiryBadge('Safety', d.safety_expiry, today);
           return (
             <section
               id={`owned-${d.driver_id}`}
@@ -1020,6 +1490,19 @@ fleetRoutes.get('/fleet', async (c) => {
               data-fleet-value={`owned-${d.driver_id}`}
               class="hidden"
             >
+              <div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <button
+                  type="button"
+                  data-fleet-back
+                  class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  ← All Vehicles Overview
+                </button>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  {insBadge && <Badge text={insBadge.text} tone={insBadge.tone} />}
+                  {safetyBadge && <Badge text={safetyBadge.text} tone={safetyBadge.tone} />}
+                </div>
+              </div>
               <div class="flex flex-col gap-5 md:flex-row md:items-start">
                 <div class="shrink-0 md:w-80">
                   {canPreview ? (
@@ -1094,6 +1577,12 @@ fleetRoutes.get('/fleet', async (c) => {
                       <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Email</dt>
                       <dd class="mt-0.5 truncate text-slate-800">{d.email || '—'}</dd>
                     </div>
+                    <div>
+                      <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Insurance / Safety Expiry</dt>
+                      <dd class="mt-0.5 text-xs text-slate-800">
+                        Ins: <strong>{d.insurance_expiry || '—'}</strong> · Safety: <strong>{d.safety_expiry || '—'}</strong>
+                      </dd>
+                    </div>
                   </dl>
 
                   <div class="flex flex-wrap gap-2 pt-1">
@@ -1141,7 +1630,13 @@ fleetRoutes.get('/fleet', async (c) => {
                       <Field label="Plate" required>
                         <input name="plate" type="text" required maxlength={15} value={d.plate ?? ''} />
                       </Field>
-                      <Field label="Registration Photo (optional)" className="sm:col-span-2 lg:col-span-4">
+                      <Field label="Insurance Expiry">
+                        <input name="insurance_expiry" type="date" value={d.insurance_expiry ?? ''} />
+                      </Field>
+                      <Field label="Safety / Plate Expiry">
+                        <input name="safety_expiry" type="date" value={d.safety_expiry ?? ''} />
+                      </Field>
+                      <Field label="Registration Photo (optional)" className="sm:col-span-2 lg:col-span-2">
                         <input name="registration" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" />
                       </Field>
                       <div class="flex justify-end border-t border-slate-100 pt-3 sm:col-span-2 lg:col-span-4">
@@ -1172,6 +1667,14 @@ async function handleSaveFleet(c: AppContext, id: number | null) {
   const formData = await c.req.formData();
   const str = (k: string) => String(formData.get(k) ?? '').trim();
   const ownershipRaw = str('ownership');
+  const insuranceExpiryRaw = str('insurance_expiry');
+  const safetyExpiryRaw = str('safety_expiry');
+
+  if ((insuranceExpiryRaw && !validDay(insuranceExpiryRaw)) || (safetyExpiryRaw && !validDay(safetyExpiryRaw))) {
+    return c.redirect('/fleet?error=' + encodeURIComponent('Enter valid Insurance and Safety expiry dates (YYYY-MM-DD).'));
+  }
+  const insuranceExpiry = insuranceExpiryRaw || null;
+  const safetyExpiry = safetyExpiryRaw || null;
 
   // Driver-owned van tagged directly to a driver profile (stored in driver_vehicles as approved own van)
   if (!id && ownershipRaw === 'Own') {
@@ -1217,18 +1720,20 @@ async function handleSaveFleet(c: AppContext, id: number | null) {
     }
 
     await c.env.DB.prepare(
-      `INSERT INTO driver_vehicles (driver_id, stage, choice, make, model, year, plate, format, r2_key)
-       VALUES (?, 'approved', 'own', ?, ?, ?, ?, ?, ?)
+      `INSERT INTO driver_vehicles (driver_id, stage, choice, make, model, year, plate, insurance_expiry, safety_expiry, format, r2_key)
+       VALUES (?, 'approved', 'own', ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(driver_id, stage) DO UPDATE SET
          choice = 'own',
          make = excluded.make,
          model = excluded.model,
          year = excluded.year,
          plate = excluded.plate,
+         insurance_expiry = excluded.insurance_expiry,
+         safety_expiry = excluded.safety_expiry,
          format = excluded.format,
          r2_key = excluded.r2_key`,
     )
-      .bind(driver.id, make, model, yearVal, plate, nextFormat, nextR2Key)
+      .bind(driver.id, make, model, yearVal, plate, insuranceExpiry, safetyExpiry, nextFormat, nextR2Key)
       .run();
 
     const vanCode = await syncDriverOwnVanName(c.env.DB, driver.id, driver.name, driver.status);
@@ -1241,7 +1746,7 @@ async function handleSaveFleet(c: AppContext, id: number | null) {
       targetType: 'driver',
       targetId: driver.id,
       station: driver.station,
-      details: { driverName: driver.name, vanName: vanCode, plate, year: yearVal, make, model },
+      details: { driverName: driver.name, vanName: vanCode, plate, year: yearVal, make, model, insuranceExpiry, safetyExpiry },
       ip: getClientIp(c),
       dataKey: c.env.DATA_KEY,
     });
@@ -1343,7 +1848,8 @@ async function handleSaveFleet(c: AppContext, id: number | null) {
     await c.env.DB.prepare(
       `UPDATE fleet
        SET name = ?, station = ?, ownership = ?, vehicle_type = ?, make = ?, model = ?, year = ?, plate = ?,
-           oil_change_km = ?, rental_start_date = ?, rental_end_date = ?, rental_days = ?, rental_cost_cents = ?, active = ?
+           oil_change_km = ?, rental_start_date = ?, rental_end_date = ?, rental_days = ?, rental_cost_cents = ?,
+           insurance_expiry = ?, safety_expiry = ?, active = ?
        WHERE id = ?`,
     )
       .bind(
@@ -1360,6 +1866,8 @@ async function handleSaveFleet(c: AppContext, id: number | null) {
         rentalEndDate,
         rentalDays,
         rentalCostCents,
+        insuranceExpiry,
+        safetyExpiry,
         activeVal,
         vanId,
       )
@@ -1368,8 +1876,9 @@ async function handleSaveFleet(c: AppContext, id: number | null) {
     const res = await c.env.DB.prepare(
       `INSERT INTO fleet
          (name, station, ownership, vehicle_type, make, model, year, plate, oil_change_km,
-          rental_start_date, rental_end_date, rental_days, rental_cost_cents, active, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          rental_start_date, rental_end_date, rental_days, rental_cost_cents,
+          insurance_expiry, safety_expiry, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         name,
@@ -1385,6 +1894,8 @@ async function handleSaveFleet(c: AppContext, id: number | null) {
         rentalEndDate,
         rentalDays,
         rentalCostCents,
+        insuranceExpiry,
+        safetyExpiry,
         1,
         new Date().toISOString(),
       )
@@ -1416,6 +1927,8 @@ async function handleSaveFleet(c: AppContext, id: number | null) {
       plate,
       ownership,
       vehicleType,
+      insuranceExpiry,
+      safetyExpiry,
       ...(ownership === 'Rental'
         ? { rentalStartDate, rentalEndDate, rentalDays, rentalCostCents }
         : {}),
@@ -1428,6 +1941,89 @@ async function handleSaveFleet(c: AppContext, id: number | null) {
 }
 
 fleetRoutes.post('/fleet', (c) => handleSaveFleet(c, null));
+
+fleetRoutes.post('/fleet/mileage/bulk', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const body = await c.req.parseBody();
+  const day = String(body.day ?? '').trim();
+  if (!validDay(day) || weekdayIndex(day) !== 6 || day > dayNow()) {
+    return c.redirect('/fleet?error=' + encodeURIComponent('Enter a valid Sunday date (not in the future) for bulk mileage.'));
+  }
+
+  const companyVansRes = user.isAdmin
+    ? await c.env.DB.prepare("SELECT * FROM fleet WHERE ownership = 'Company' AND active = 1 ORDER BY station, name").all<FleetRow>()
+    : await c.env.DB.prepare("SELECT * FROM fleet WHERE ownership = 'Company' AND active = 1 AND station = ? ORDER BY name")
+        .bind(user.station)
+        .all<FleetRow>();
+  const companyVans = companyVansRes.results;
+
+  const candidates: { van: FleetRow; km: number }[] = [];
+  for (const van of companyVans) {
+    const raw = String(body[`odometer_${van.id}`] ?? '').trim();
+    if (!raw) continue;
+    if (!/^\d{1,7}$/.test(raw)) {
+      return c.redirect('/fleet?error=' + encodeURIComponent(`${van.name}: Enter a valid numeric odometer reading.`));
+    }
+    candidates.push({ van, km: Number(raw) });
+  }
+
+  if (candidates.length === 0) {
+    return c.redirect('/fleet?error=' + encodeURIComponent('Enter at least one odometer reading before saving bulk mileage.'));
+  }
+
+  const boundChecks = candidates.flatMap(({ van }) => [
+    c.env.DB.prepare('SELECT odometer FROM fleet_mileage WHERE van_id = ? AND day < ? ORDER BY day DESC LIMIT 1').bind(van.id, day),
+    c.env.DB.prepare('SELECT odometer FROM fleet_mileage WHERE van_id = ? AND day > ? ORDER BY day ASC LIMIT 1').bind(van.id, day),
+  ]);
+  const boundResults = await c.env.DB.batch(boundChecks);
+
+  for (let i = 0; i < candidates.length; i++) {
+    const { van, km } = candidates[i];
+    const before = boundResults[i * 2].results[0] as { odometer: number } | undefined;
+    const after = boundResults[i * 2 + 1].results[0] as { odometer: number } | undefined;
+    if ((before && km < before.odometer) || (after && km > after.odometer)) {
+      return c.redirect(
+        '/fleet?error=' +
+          encodeURIComponent(`${van.name}: Odometer readings must increase in chronological date order.`),
+      );
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.batch(
+    candidates.map(({ van, km }) =>
+      c.env.DB.prepare(
+        `INSERT INTO fleet_mileage (van_id, day, odometer, recorded_at, recorded_by)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(van_id, day) DO UPDATE SET odometer = excluded.odometer, recorded_at = excluded.recorded_at, recorded_by = excluded.recorded_by`,
+      ).bind(van.id, day, km, nowIso, user.id),
+    ),
+  );
+
+  await recordAudit({
+    db: c.env.DB,
+    actorUserId: user.id,
+    actorUsername: user.username,
+    action: 'fleet_mileage_bulk_saved',
+    targetType: 'fleet',
+    targetId: candidates[0].van.id,
+    station: user.isAdmin ? null : user.station,
+    details: {
+      day,
+      count: candidates.length,
+      entries: candidates.map(({ van, km }) => ({ vanId: van.id, vanName: van.name, odometer: km })),
+    },
+    ip: getClientIp(c),
+    dataKey: c.env.DATA_KEY,
+  });
+
+  return c.redirect(
+    `/fleet?success=${encodeURIComponent(`Saved Sunday mileage (${day}) for ${candidates.length} company van${candidates.length === 1 ? '' : 's'}.`)}`,
+  );
+});
+
 fleetRoutes.post('/fleet/:id', (c) => handleSaveFleet(c, Number(c.req.param('id'))));
 
 fleetRoutes.post('/fleet/:id/mileage', async (c) => {

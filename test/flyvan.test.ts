@@ -480,10 +480,12 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     fleetFd.set('model', 'Sprinter');
     fleetFd.set('plate', 'FLY001');
     fleetFd.set('oil_change_km', '10000');
+    const today = dayNow();
+    fleetFd.set('insurance_expiry', offsetDay(today, 10));
+    fleetFd.set('safety_expiry', offsetDay(today, 120));
     fleetFd.set('registration', new File([TINY_PNG], 'van-reg.png', { type: 'image/png' }));
     expect((await admin.request('/fleet', { method: 'POST', multipart: fleetFd })).status).toBe(302);
 
-    const today = dayNow();
     const badRentalFd = new FormData();
     badRentalFd.set('name', 'Bad Rental');
     badRentalFd.set('station', 'Ottawa');
@@ -517,9 +519,22 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(rentalCreateRes.status).toBe(302);
     expect(decodeURIComponent(rentalCreateRes.headers.get('location') ?? '')).not.toContain('error=');
 
-    // Find a past Sunday
+    // Find a past Sunday and verify both single & bulk Sunday mileage entry + chronological guard
     const pastSunday = offsetDay(today, -((weekdayIndex(today) + 1) % 7 || 7));
     expect((await admin.request('/fleet/1/mileage', { method: 'POST', form: { day: pastSunday, odometer: '16500' } })).status).toBe(302);
+    const earlierSunday = offsetDay(pastSunday, -7);
+    const badBulkRes = await admin.request('/fleet/mileage/bulk', {
+      method: 'POST',
+      form: { day: earlierSunday, odometer_1: '18000' },
+    });
+    expect(decodeURIComponent(badBulkRes.headers.get('location') ?? '')).toContain('chronological');
+    const okBulkRes = await admin.request('/fleet/mileage/bulk', {
+      method: 'POST',
+      form: { day: earlierSunday, odometer_1: '15500' },
+    });
+    expect(okBulkRes.status).toBe(302);
+    expect(decodeURIComponent(okBulkRes.headers.get('location') ?? '')).toContain('Saved Sunday mileage');
+
     const fleetHtml = await (await admin.request('/fleet')).text();
     expect(fleetHtml).toContain('Company Owned');
     expect(fleetHtml).toContain('Driver Owned');
@@ -531,6 +546,13 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(fleetHtml).toContain('data-fleet-picker="owned"');
     expect(fleetHtml).toContain('data-fleet-detail-stage');
     expect(fleetHtml).toContain('data-fleet-placeholder');
+    expect(fleetHtml).toContain('All Vehicles Overview');
+    expect(fleetHtml).toContain('data-fleet-overview-table');
+    expect(fleetHtml).toContain('data-fleet-back');
+    expect(fleetHtml).toContain('Bulk Sunday Mileage Entry');
+    expect(fleetHtml).toContain('Insurance &amp; Safety / Plate Expiry Alerts');
+    expect(fleetHtml).toContain('Insurance expires in 10 days');
+    expect(fleetHtml).toContain('Rental ROI Summary');
     expect(fleetHtml).toContain('Oil change due');
     expect(fleetHtml).toContain('Ottawa Rental 1');
     expect(fleetHtml).toContain('14 days');
@@ -545,6 +567,7 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     const dashboardHtml = await (await admin.request('/')).text();
     expect(dashboardHtml).toContain('remember to modify rental');
     expect(dashboardHtml).toContain('/fleet#edit-van-2');
+    expect(dashboardHtml).toContain('expiring or expired Insurance / Safety');
 
     // Inline registration image previews return image MIME + inline disposition & CSP allows blob HEIC decoding
     const fleetPageRes = await admin.request('/fleet');
@@ -596,6 +619,7 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     ownVanFd.set('make', 'Ford');
     ownVanFd.set('model', 'Econoline');
     ownVanFd.set('plate', 'HDVAN1');
+    ownVanFd.set('safety_expiry', offsetDay(today, -2));
     ownVanFd.set('registration', new File([TINY_PNG], 'hd-reg.png', { type: 'image/png' }));
     const ownVanRes = await admin.request('/fleet', { method: 'POST', multipart: ownVanFd });
     expect(ownVanRes.status).toBe(302);
@@ -605,6 +629,7 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(fleetWithHelperOwn).toContain('data-driver-van-only');
     expect(fleetWithHelperOwn).toContain('HD01');
     expect(fleetWithHelperOwn).toContain('HDVAN1');
+    expect(fleetWithHelperOwn).toContain('Safety expired 2 days ago');
     const driversWithHelperOwn = await (await admin.request('/drivers')).text();
     expect(driversWithHelperOwn).toContain('HD01');
     expect(driversWithHelperOwn).toContain('HDVAN1');
@@ -654,6 +679,26 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
       },
     });
     expect(decodeURIComponent(assignedRes.headers.get('location') ?? '')).toContain('Saved route OTTA1220');
+
+    // Dispatch Ottawa Rental 1 on a route and verify Rental ROI Summary reflects 1 route, 1 day, and $60.00 vehicle recovery
+    const rentalAssignRes = await admin.request('/dispatch', {
+      method: 'POST',
+      form: {
+        day: weekMon,
+        station: 'Ottawa',
+        route: 'OTTA1225',
+        wave: 'Wave 1',
+        parcels: '80',
+        duration: '5:00 hrs',
+        driver_id: '3',
+        van_id: '2',
+      },
+    });
+    expect(decodeURIComponent(rentalAssignRes.headers.get('location') ?? '')).toContain('Saved route OTTA1225');
+    const fleetAfterRentalDispatch = await (await admin.request('/fleet')).text();
+    expect(fleetAfterRentalDispatch).toContain('1 route');
+    expect(fleetAfterRentalDispatch).toContain('$60.00');
+    expect(fleetAfterRentalDispatch).toContain('−$1340.00');
 
     // Over-transfer split rejected; valid split accepted
     const overSplit = await admin.request('/dispatch/event', {
