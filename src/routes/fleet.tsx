@@ -1047,7 +1047,7 @@ fleetRoutes.get('/fleet', async (c) => {
         >
           <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-5 py-4 text-base font-bold text-slate-900 hover:bg-slate-50/70">
             <span class="flex flex-wrap items-center gap-2">
-              <span>Bulk Sunday Mileage Entry</span>
+              <span>Van Mileage Entry</span>
               {companySundayMissingCount > 0 && (
                 <Badge text={`${companySundayMissingCount} missing today`} tone="amber" />
               )}
@@ -1109,7 +1109,7 @@ fleetRoutes.get('/fleet', async (c) => {
               </table>
             </div>
             <div class="flex justify-end">
-              <PrimaryButton label="Save Bulk Mileage" />
+              <PrimaryButton label="Save Van Mileage" />
             </div>
           </form>
         </details>
@@ -1177,23 +1177,24 @@ fleetRoutes.get('/fleet', async (c) => {
         </Card>
       )}
 
-      <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+      <div class="grid grid-cols-3 gap-2 sm:gap-4">
         <div
           data-fleet-section="company"
-          class="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs"
+          class="min-w-0 overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs"
         >
-          <div class="flex items-center justify-between gap-2 bg-brand-600 px-4 py-3 text-white">
-            <h2 class="text-sm font-bold uppercase tracking-wider">Company Owned</h2>
-            <span class="rounded-full bg-white/20 px-2.5 py-0.5 text-xs font-bold">
+          <div class="flex items-center justify-between gap-1.5 bg-brand-600 px-2.5 py-2 text-white sm:gap-2 sm:px-4 sm:py-3">
+            <h2 class="truncate text-[11px] font-bold uppercase tracking-wider sm:text-sm">Company Owned</h2>
+            <span class="shrink-0 rounded-full bg-white/20 px-1.5 py-0.5 text-[11px] font-bold sm:px-2.5 sm:text-xs">
               <span data-fleet-section-count="company">{companyVans.length}</span>
             </span>
           </div>
-          <div class="space-y-2.5 p-4">
+          <div class="space-y-2 p-2.5 sm:space-y-2.5 sm:p-4">
             <Field label="Select Van">
               <select
                 data-fleet-picker="company"
                 data-placeholder-prefix="Select company van"
                 aria-label="Select Company Owned Van"
+                class="min-w-0 text-xs sm:text-sm"
                 disabled={companyVans.length === 0}
               >
                 {companyVans.length === 0 ? (
@@ -1216,7 +1217,7 @@ fleetRoutes.get('/fleet', async (c) => {
                 )}
               </select>
             </Field>
-            <div class="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 sm:text-xs">
               {companyOilDueCount > 0 && (
                 <Badge text={`${companyOilDueCount} oil due`} tone="red" />
               )}
@@ -1232,20 +1233,21 @@ fleetRoutes.get('/fleet', async (c) => {
 
         <div
           data-fleet-section="owned"
-          class="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs"
+          class="min-w-0 overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs"
         >
-          <div class="flex items-center justify-between gap-2 bg-brand-600 px-4 py-3 text-white">
-            <h2 class="text-sm font-bold uppercase tracking-wider">Driver Owned</h2>
-            <span class="rounded-full bg-white/20 px-2.5 py-0.5 text-xs font-bold">
+          <div class="flex items-center justify-between gap-1.5 bg-brand-600 px-2.5 py-2 text-white sm:gap-2 sm:px-4 sm:py-3">
+            <h2 class="truncate text-[11px] font-bold uppercase tracking-wider sm:text-sm">Driver Owned</h2>
+            <span class="shrink-0 rounded-full bg-white/20 px-1.5 py-0.5 text-[11px] font-bold sm:px-2.5 sm:text-xs">
               <span data-fleet-section-count="owned">{visibleOwnedVans.length}</span>
             </span>
           </div>
-          <div class="space-y-2.5 p-4">
+          <div class="space-y-2 p-2.5 sm:space-y-2.5 sm:p-4">
             <Field label="Select Van">
               <select
                 data-fleet-picker="owned"
                 data-placeholder-prefix="Select driver van"
                 aria-label="Select Driver Owned Van"
+                class="min-w-0 text-xs sm:text-sm"
                 disabled={visibleOwnedVans.length === 0}
               >
                 {visibleOwnedVans.length === 0 ? (
@@ -1271,7 +1273,7 @@ fleetRoutes.get('/fleet', async (c) => {
                 )}
               </select>
             </Field>
-            <p class="text-xs text-slate-500">
+            <p class="text-[11px] text-slate-500 sm:text-xs">
               Auto-named (e.g. AK01) · synced with driver profiles
             </p>
           </div>
@@ -1279,20 +1281,21 @@ fleetRoutes.get('/fleet', async (c) => {
 
         <div
           data-fleet-section="rental"
-          class="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs"
+          class="min-w-0 overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs"
         >
-          <div class="flex items-center justify-between gap-2 bg-brand-600 px-4 py-3 text-white">
-            <h2 class="text-sm font-bold uppercase tracking-wider">Rental</h2>
-            <span class="rounded-full bg-white/20 px-2.5 py-0.5 text-xs font-bold">
+          <div class="flex items-center justify-between gap-1.5 bg-brand-600 px-2.5 py-2 text-white sm:gap-2 sm:px-4 sm:py-3">
+            <h2 class="truncate text-[11px] font-bold uppercase tracking-wider sm:text-sm">Rental</h2>
+            <span class="shrink-0 rounded-full bg-white/20 px-1.5 py-0.5 text-[11px] font-bold sm:px-2.5 sm:text-xs">
               <span data-fleet-section-count="rental">{rentalVans.length}</span>
             </span>
           </div>
-          <div class="space-y-2.5 p-4">
+          <div class="space-y-2 p-2.5 sm:space-y-2.5 sm:p-4">
             <Field label="Select Van">
               <select
                 data-fleet-picker="rental"
                 data-placeholder-prefix="Select rental van"
                 aria-label="Select Rental Van"
+                class="min-w-0 text-xs sm:text-sm"
                 disabled={rentalVans.length === 0}
               >
                 {rentalVans.length === 0 ? (
@@ -1315,7 +1318,7 @@ fleetRoutes.get('/fleet', async (c) => {
                 )}
               </select>
             </Field>
-            <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <div class="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-slate-500 sm:gap-2 sm:text-xs">
               {rentalUrgentCount > 0 ? (
                 <Badge text={`${rentalUrgentCount} ending / overdue`} tone="amber" />
               ) : (

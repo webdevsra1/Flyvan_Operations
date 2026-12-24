@@ -549,7 +549,8 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(fleetHtml).toContain('All Vehicles Overview');
     expect(fleetHtml).toContain('data-fleet-overview-table');
     expect(fleetHtml).toContain('data-fleet-back');
-    expect(fleetHtml).toContain('Bulk Sunday Mileage Entry');
+    expect(fleetHtml).toContain('Van Mileage Entry');
+    expect(fleetHtml).toContain('grid-cols-3');
     expect(fleetHtml).toContain('Insurance &amp; Safety / Plate Expiry Alerts');
     expect(fleetHtml).toContain('Insurance expires in 10 days');
     expect(fleetHtml).toContain('Rental ROI Summary');
