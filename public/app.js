@@ -1036,20 +1036,35 @@
     syncOwnVanLabel();
   }
 
-  // Fleet 3-section dropdown pickers + search/station filtering (rebuilds options so iPad/Safari hides filtered items cleanly)
+  // Fleet 3-box dropdown pickers + unified detail stage below + search/station filtering
   const fleetSections = Array.from(document.querySelectorAll('[data-fleet-section]'));
-  if (fleetSections.length) {
+  const fleetStage = document.querySelector('[data-fleet-detail-stage]');
+  if (fleetSections.length && fleetStage) {
     const fleetSearch = document.querySelector('[data-filter-search="fleet"]');
     const fleetStationBtns = Array.from(document.querySelectorAll('[data-filter-station="fleet"]'));
     const fleetTotalCount = document.querySelector('[data-filter-count="fleet"]');
+    const fleetPlaceholder = fleetStage.querySelector('[data-fleet-placeholder]');
+    const allDetails = Array.from(fleetStage.querySelectorAll('[data-fleet-detail]'));
     let activeFleetStation = 'all';
+
+    const syncStage = (activeValue) => {
+      let anyShown = false;
+      for (const panel of allDetails) {
+        const match = Boolean(activeValue) && panel.getAttribute('data-fleet-value') === activeValue;
+        panel.classList.toggle('hidden', !match);
+        if (match) anyShown = true;
+      }
+      if (fleetPlaceholder) fleetPlaceholder.classList.toggle('hidden', anyShown);
+    };
 
     const sectionControllers = fleetSections.map((section) => {
       const key = section.getAttribute('data-fleet-section') || '';
       const picker = section.querySelector(`[data-fleet-picker="${key}"]`);
-      const details = Array.from(section.querySelectorAll(`[data-fleet-detail="${key}"]`));
-      const emptyMsg = section.querySelector(`[data-fleet-empty="${key}"]`);
       const countEl = section.querySelector(`[data-fleet-section-count="${key}"]`);
+      const prefix = picker?.getAttribute('data-placeholder-prefix') || 'Select van';
+      const emptyLabel = !picker?.querySelector('option[data-fleet-option]') && picker?.options[0]
+        ? picker.options[0].textContent || 'No vans'
+        : 'No matching vans';
       const baseOptions = picker
         ? Array.from(picker.querySelectorAll('option[data-fleet-option]')).map((opt) => ({
             value: opt.value,
@@ -1058,20 +1073,10 @@
             search: opt.getAttribute('data-search') || '',
           }))
         : [];
-      const emptyOptionText = !baseOptions.length && picker?.options[0] ? picker.options[0].textContent || 'No vans' : 'No matching vans';
-
-      const syncSelectedDetail = () => {
-        const chosen = picker && !picker.disabled ? picker.value : '';
-        for (const panel of details) {
-          const match = Boolean(chosen) && panel.getAttribute('data-fleet-value') === chosen;
-          panel.classList.toggle('hidden', !match);
-        }
-      };
 
       const applySectionFilter = (q, stationVal) => {
         if (!picker) return 0;
         if (!baseOptions.length) {
-          syncSelectedDetail();
           return 0;
         }
         const prev = picker.value;
@@ -1085,13 +1090,17 @@
         if (matching.length === 0) {
           const placeholder = document.createElement('option');
           placeholder.value = '';
-          placeholder.textContent = emptyOptionText;
+          placeholder.textContent = emptyLabel;
           picker.appendChild(placeholder);
           picker.disabled = true;
+          picker.value = '';
         } else {
           picker.disabled = false;
-          const keepPrev = matching.some((opt) => opt.value === prev);
-          const nextValue = keepPrev ? prev : matching[0].value;
+          const keepPrev = Boolean(prev) && matching.some((opt) => opt.value === prev);
+          const placeholder = document.createElement('option');
+          placeholder.value = '';
+          placeholder.textContent = `${prefix} (${matching.length})...`;
+          picker.appendChild(placeholder);
           for (const opt of matching) {
             const el = document.createElement('option');
             el.value = opt.value;
@@ -1099,48 +1108,44 @@
             el.setAttribute('data-fleet-option', key);
             el.setAttribute('data-station', opt.station);
             el.setAttribute('data-search', opt.search);
-            el.selected = opt.value === nextValue;
             picker.appendChild(el);
           }
-          picker.value = nextValue;
+          picker.value = keepPrev ? prev : '';
         }
 
         if (countEl) countEl.textContent = String(matching.length);
-        if (emptyMsg) emptyMsg.classList.toggle('hidden', matching.length > 0);
-        syncSelectedDetail();
         return matching.length;
       };
 
-      picker?.addEventListener('change', syncSelectedDetail);
-
-      const selectByValue = (val) => {
-        if (!picker || !baseOptions.some((o) => o.value === val)) return false;
-        if (!Array.from(picker.options).some((o) => o.value === val)) {
-          // Clear active filters if deep-linked to a specific van
-          if (fleetSearch) fleetSearch.value = '';
-          activeFleetStation = 'all';
-          for (const b of fleetStationBtns) {
-            const isAll = (b.getAttribute('data-station-val') || '') === 'all';
-            b.setAttribute('aria-pressed', String(isAll));
-            b.classList.toggle('bg-brand-600', isAll);
-            b.classList.toggle('text-white', isAll);
-            b.classList.toggle('shadow-xs', isAll);
-            b.classList.toggle('text-slate-600', !isAll);
-            b.classList.toggle('border-brand-600', isAll);
-            b.classList.toggle('border-slate-200', !isAll);
-            b.classList.toggle('bg-transparent', !isAll);
-          }
-          applyAllFleetFilters();
-        }
-        picker.value = val;
-        syncSelectedDetail();
-        const target = details.find((d) => d.getAttribute('data-fleet-value') === val);
-        target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        return true;
+      const clearSelection = () => {
+        if (picker) picker.value = '';
       };
 
-      return { applySectionFilter, syncSelectedDetail, selectByValue };
+      const hasOption = (val) => baseOptions.some((o) => o.value === val);
+
+      return { key, picker, applySectionFilter, clearSelection, hasOption };
     });
+
+    const getActiveValue = () => {
+      for (const ctrl of sectionControllers) {
+        if (ctrl.picker && !ctrl.picker.disabled && ctrl.picker.value) {
+          return ctrl.picker.value;
+        }
+      }
+      return '';
+    };
+
+    for (const ctrl of sectionControllers) {
+      ctrl.picker?.addEventListener('change', () => {
+        const chosen = ctrl.picker?.value || '';
+        if (chosen) {
+          for (const other of sectionControllers) {
+            if (other !== ctrl) other.clearSelection();
+          }
+        }
+        syncStage(chosen);
+      });
+    }
 
     const applyAllFleetFilters = () => {
       const q = (fleetSearch?.value ?? '').trim().toLowerCase();
@@ -1149,6 +1154,7 @@
         total += ctrl.applySectionFilter(q, activeFleetStation);
       }
       if (fleetTotalCount) fleetTotalCount.textContent = String(total);
+      syncStage(getActiveValue());
     };
 
     fleetSearch?.addEventListener('input', applyAllFleetFilters);
@@ -1170,22 +1176,51 @@
       });
     }
 
+    const selectFleetValue = (val) => {
+      const owner = sectionControllers.find((c) => c.hasOption(val));
+      if (!owner || !owner.picker) return false;
+      if (!Array.from(owner.picker.options).some((o) => o.value === val)) {
+        if (fleetSearch) fleetSearch.value = '';
+        activeFleetStation = 'all';
+        for (const b of fleetStationBtns) {
+          const isAll = (b.getAttribute('data-station-val') || '') === 'all';
+          b.setAttribute('aria-pressed', String(isAll));
+          b.classList.toggle('bg-brand-600', isAll);
+          b.classList.toggle('text-white', isAll);
+          b.classList.toggle('shadow-xs', isAll);
+          b.classList.toggle('text-slate-600', !isAll);
+          b.classList.toggle('border-brand-600', isAll);
+          b.classList.toggle('border-slate-200', !isAll);
+          b.classList.toggle('bg-transparent', !isAll);
+        }
+        applyAllFleetFilters();
+      }
+      for (const other of sectionControllers) {
+        if (other !== owner) other.clearSelection();
+      }
+      owner.picker.value = val;
+      syncStage(val);
+      return true;
+    };
+
     const syncFleetFromHash = () => {
       const rawHash = (window.location.hash || '').replace(/^#/, '');
-      if (!rawHash) return;
+      if (!rawHash) {
+        syncStage(getActiveValue());
+        return;
+      }
       const openEdit = rawHash.startsWith('edit-');
       const val = openEdit ? rawHash.slice(5) : rawHash;
-      for (const ctrl of sectionControllers) {
-        if (ctrl.selectByValue(val)) {
-          if (openEdit) {
-            const editDetails = document.querySelector(`details[data-van-edit="${val}"]`);
-            if (editDetails) {
-              editDetails.open = true;
-              editDetails.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            }
+      if (selectFleetValue(val)) {
+        if (openEdit) {
+          const editDetails = document.querySelector(`details[data-van-edit="${val}"]`);
+          if (editDetails) {
+            editDetails.open = true;
+            editDetails.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            return;
           }
-          break;
         }
+        fleetStage.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     };
     syncFleetFromHash();

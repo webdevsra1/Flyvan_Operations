@@ -288,6 +288,9 @@ fleetRoutes.get('/fleet', async (c) => {
         : vanDetails;
   const companyVans = visibleVans.filter((item) => item.van.ownership === 'Company');
   const rentalVans = visibleVans.filter((item) => item.van.ownership === 'Rental');
+  const companyOilDueCount = companyVans.filter((x) => x.distance !== null && x.distance >= 6000).length;
+  const companySundayMissingCount = companyVans.filter((x) => x.missingSunday).length;
+  const rentalUrgentCount = rentalVans.filter((x) => Boolean(rentalEndBadge(x.van, today)?.urgent)).length;
   const rentalReminders = vanDetails
     .map((item) => ({ van: item.van, badge: rentalEndBadge(item.van, today) }))
     .filter((entry): entry is { van: FleetRow; badge: NonNullable<ReturnType<typeof rentalEndBadge>> } =>
@@ -303,7 +306,6 @@ fleetRoutes.get('/fleet', async (c) => {
   const renderFleetVanDetail = (
     { van: v, mileage, repairs, latestMileage, distance, missingSunday }: (typeof vanDetails)[number],
     sectionKey: 'company' | 'rental',
-    isFirst: boolean,
   ) => {
     const rBadge = rentalEndBadge(v, today);
     return (
@@ -311,7 +313,7 @@ fleetRoutes.get('/fleet', async (c) => {
         id={`van-${v.id}`}
         data-fleet-detail={sectionKey}
         data-fleet-value={`van-${v.id}`}
-        class={`mt-5 border-t border-slate-200 pt-5 ${isFirst ? '' : 'hidden'}`}
+        class="hidden"
       >
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -845,22 +847,33 @@ fleetRoutes.get('/fleet', async (c) => {
         </Card>
       )}
 
-      <div class="space-y-6">
-        <Card
-          title="Company Owned"
-          subtitle="Select a company-owned van to view registration, Sunday mileage readings, oil-change alerts, and repair logs."
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div
+          data-fleet-section="company"
+          class="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs"
         >
-          <div data-fleet-section="company">
-            <div class="flex flex-wrap items-end justify-between gap-3">
-              <Field label={`Select Company Van (${companyVans.length})`} className="min-w-[240px] flex-1 max-w-xl">
-                <select data-fleet-picker="company" aria-label="Select Company Owned Van" disabled={companyVans.length === 0}>
-                  {companyVans.length === 0 ? (
-                    <option value="">No company-owned vans</option>
-                  ) : (
-                    companyVans.map(({ van: v }, idx) => (
+          <div class="flex items-center justify-between gap-2 bg-brand-600 px-4 py-3 text-white">
+            <h2 class="text-sm font-bold uppercase tracking-wider">Company Owned</h2>
+            <span class="rounded-full bg-white/20 px-2.5 py-0.5 text-xs font-bold">
+              <span data-fleet-section-count="company">{companyVans.length}</span>
+            </span>
+          </div>
+          <div class="space-y-2.5 p-4">
+            <Field label="Select Van">
+              <select
+                data-fleet-picker="company"
+                data-placeholder-prefix="Select company van"
+                aria-label="Select Company Owned Van"
+                disabled={companyVans.length === 0}
+              >
+                {companyVans.length === 0 ? (
+                  <option value="">No company-owned vans</option>
+                ) : (
+                  <>
+                    <option value="">Select company van ({companyVans.length})...</option>
+                    {companyVans.map(({ van: v }) => (
                       <option
                         value={`van-${v.id}`}
-                        selected={idx === 0}
                         data-fleet-option="company"
                         data-station={v.station.toLowerCase()}
                         data-search={`${v.name} ${v.station} ${v.ownership} ${v.vehicle_type} ${v.make} ${v.model} ${v.plate}`.toLowerCase()}
@@ -868,97 +881,53 @@ fleetRoutes.get('/fleet', async (c) => {
                         {v.name} · {v.station} · {v.vehicle_type} · {v.plate}
                         {v.active === 0 ? ' (Inactive)' : ''}
                       </option>
-                    ))
-                  )}
-                </select>
-              </Field>
-              <span class="text-xs font-medium text-slate-500">
-                <strong data-fleet-section-count="company">{companyVans.length}</strong> van(s)
-              </span>
+                    ))}
+                  </>
+                )}
+              </select>
+            </Field>
+            <div class="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+              {companyOilDueCount > 0 && (
+                <Badge text={`${companyOilDueCount} oil due`} tone="red" />
+              )}
+              {companySundayMissingCount > 0 && (
+                <Badge text={`${companySundayMissingCount} Sunday km due`} tone="amber" />
+              )}
+              {companyOilDueCount === 0 && companySundayMissingCount === 0 && (
+                <span>Mileage, oil alerts &amp; repairs</span>
+              )}
             </div>
-
-            {companyVans.length === 0 ? (
-              <p class="mt-4 text-sm text-slate-500">No company-owned vans yet.</p>
-            ) : (
-              <>
-                <p data-fleet-empty="company" class="mt-4 hidden text-sm text-slate-500">
-                  No matching company-owned vans.
-                </p>
-                {companyVans.map((item, idx) => renderFleetVanDetail(item, 'company', idx === 0))}
-              </>
-            )}
           </div>
-        </Card>
+        </div>
 
-        <Card
-          title="Rental"
-          subtitle="Select a rental van to view registration, repairs, or edit details. Active rental vans also show in Dispatch's Vehicle dropdown when assigning drivers."
+        <div
+          data-fleet-section="owned"
+          class="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs"
         >
-          <div data-fleet-section="rental">
-            <div class="flex flex-wrap items-end justify-between gap-3">
-              <Field label={`Select Rental Van (${rentalVans.length})`} className="min-w-[240px] flex-1 max-w-xl">
-                <select data-fleet-picker="rental" aria-label="Select Rental Van" disabled={rentalVans.length === 0}>
-                  {rentalVans.length === 0 ? (
-                    <option value="">No rental vans</option>
-                  ) : (
-                    rentalVans.map(({ van: v }, idx) => (
-                      <option
-                        value={`van-${v.id}`}
-                        selected={idx === 0}
-                        data-fleet-option="rental"
-                        data-station={v.station.toLowerCase()}
-                        data-search={`${v.name} ${v.station} ${v.ownership} ${v.vehicle_type} ${v.make} ${v.model} ${v.plate}`.toLowerCase()}
-                      >
-                        {v.name} · {v.station} · {v.vehicle_type} · {v.plate}
-                        {v.active === 0 ? ' (Inactive)' : ''}
-                      </option>
-                    ))
-                  )}
-                </select>
-              </Field>
-              <div class="flex flex-wrap items-center gap-3">
-                <span class="text-xs font-medium text-slate-500">
-                  <strong data-fleet-section-count="rental">{rentalVans.length}</strong> van(s)
-                </span>
-                <a
-                  href="/dispatch"
-                  class="inline-flex h-9 items-center rounded-lg border border-brand-200 bg-brand-50 px-3 text-xs font-semibold text-brand-700 hover:bg-brand-100"
-                >
-                  Assign to Driver on Dispatch →
-                </a>
-              </div>
-            </div>
-
-            {rentalVans.length === 0 ? (
-              <p class="mt-4 text-sm text-slate-500">No rental vans yet.</p>
-            ) : (
-              <>
-                <p data-fleet-empty="rental" class="mt-4 hidden text-sm text-slate-500">
-                  No matching rental vans.
-                </p>
-                {rentalVans.map((item, idx) => renderFleetVanDetail(item, 'rental', idx === 0))}
-              </>
-            )}
+          <div class="flex items-center justify-between gap-2 bg-brand-600 px-4 py-3 text-white">
+            <h2 class="text-sm font-bold uppercase tracking-wider">Driver Owned</h2>
+            <span class="rounded-full bg-white/20 px-2.5 py-0.5 text-xs font-bold">
+              <span data-fleet-section-count="owned">{visibleOwnedVans.length}</span>
+            </span>
           </div>
-        </Card>
-
-        <Card
-          title="Driver Owned"
-          subtitle="Approved from driver onboarding records (auto-named from driver initials, e.g. AK01). Removed automatically if a driver quits or is deleted."
-        >
-          <div data-fleet-section="owned">
-            <div class="flex flex-wrap items-end justify-between gap-3">
-              <Field label={`Select Driver-Owned Van (${visibleOwnedVans.length})`} className="min-w-[240px] flex-1 max-w-xl">
-                <select data-fleet-picker="owned" aria-label="Select Driver Owned Van" disabled={visibleOwnedVans.length === 0}>
-                  {visibleOwnedVans.length === 0 ? (
-                    <option value="">No driver-owned vans</option>
-                  ) : (
-                    visibleOwnedVans.map((d, idx) => {
+          <div class="space-y-2.5 p-4">
+            <Field label="Select Van">
+              <select
+                data-fleet-picker="owned"
+                data-placeholder-prefix="Select driver van"
+                aria-label="Select Driver Owned Van"
+                disabled={visibleOwnedVans.length === 0}
+              >
+                {visibleOwnedVans.length === 0 ? (
+                  <option value="">No driver-owned vans</option>
+                ) : (
+                  <>
+                    <option value="">Select driver van ({visibleOwnedVans.length})...</option>
+                    {visibleOwnedVans.map((d) => {
                       const vehicleLabel = [d.year, d.make, d.model].filter(Boolean).join(' ') || '—';
                       return (
                         <option
                           value={`owned-${d.driver_id}`}
-                          selected={idx === 0}
                           data-fleet-option="owned"
                           data-station={d.station.toLowerCase()}
                           data-search={`${d.van_name ?? ''} own ${d.name} ${d.driver_code} ${d.station} ${vehicleLabel} ${d.plate ?? ''}`.toLowerCase()}
@@ -967,172 +936,225 @@ fleetRoutes.get('/fleet', async (c) => {
                           {d.status === 'Inactive' ? ' (Inactive)' : ''}
                         </option>
                       );
-                    })
-                  )}
-                </select>
-              </Field>
-              <span class="text-xs font-medium text-slate-500">
-                <strong data-fleet-section-count="owned">{visibleOwnedVans.length}</strong> van(s)
-              </span>
-            </div>
-
-            {visibleOwnedVans.length === 0 ? (
-              <p class="mt-4 text-sm text-slate-500">No approved driver-owned vans yet.</p>
-            ) : (
-              <>
-                <p data-fleet-empty="owned" class="mt-4 hidden text-sm text-slate-500">
-                  No matching driver-owned vans.
-                </p>
-                {visibleOwnedVans.map((d, idx) => {
-                  const vehicleLabel = [d.year, d.make, d.model].filter(Boolean).join(' ') || '—';
-                  const canPreview = Boolean(d.r2_key && d.format && ['jpg', 'png', 'heic'].includes(d.format));
-                  const isHeic = d.format === 'heic';
-                  return (
-                    <section
-                      id={`owned-${d.driver_id}`}
-                      data-fleet-detail="owned"
-                      data-fleet-value={`owned-${d.driver_id}`}
-                      class={`mt-5 border-t border-slate-200 pt-5 ${idx === 0 ? '' : 'hidden'}`}
-                    >
-                      <div class="flex flex-col gap-5 md:flex-row md:items-start">
-                        <div class="shrink-0 md:w-80">
-                          {canPreview ? (
-                            <>
-                              <a
-                                href={`/drivers/${d.driver_id}/registration/approved?preview=1`}
-                                target="_blank"
-                                rel="noopener"
-                                data-heic-open={isHeic ? '1' : undefined}
-                                class="block overflow-hidden rounded-xl border border-slate-200 bg-white"
-                              >
-                                <img
-                                  loading="lazy"
-                                  decoding="async"
-                                  data-heic-preview={isHeic ? '1' : undefined}
-                                  alt={`${d.name} vehicle registration`}
-                                  src={`/drivers/${d.driver_id}/registration/approved?preview=1`}
-                                  class="max-h-72 w-full object-contain bg-slate-100"
-                                />
-                              </a>
-                              {isHeic && (
-                                <div data-heic-fallback class="hidden rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-500">
-                                  Converting HEIC preview to JPEG...
-                                </div>
-                              )}
-                            </>
-                          ) : (
-                            <div class="rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-500">
-                              No registration photo uploaded for this vehicle.
-                            </div>
-                          )}
-                        </div>
-
-                        <div class="min-w-0 flex-1 space-y-4">
-                          <div class="flex flex-wrap items-center gap-2">
-                            <h3 class="font-mono text-lg font-bold text-brand-700">{d.van_name || 'Own Van'}</h3>
-                            <Badge text={d.station} tone="purple" />
-                            <Badge text="Own" tone="slate" />
-                            {d.status === 'Inactive' && <Badge text="Inactive" tone="red" />}
-                          </div>
-                          <dl class="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
-                            <div>
-                              <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Van Name</dt>
-                              <dd class="mt-0.5 flex items-center gap-2 font-mono font-bold text-brand-700">
-                                <span>{d.van_name || 'Own Van'}</span>
-                                <Badge text="Own" tone="slate" />
-                              </dd>
-                            </div>
-                            <div>
-                              <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Driver</dt>
-                              <dd class="mt-0.5 font-semibold text-slate-900">
-                                {d.name} {d.driver_code ? <span class="font-mono text-xs text-brand-700">({d.driver_code})</span> : null}
-                              </dd>
-                            </div>
-                            <div>
-                              <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Station</dt>
-                              <dd class="mt-0.5 text-slate-900">{d.station}</dd>
-                            </div>
-                            <div>
-                              <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Vehicle</dt>
-                              <dd class="mt-0.5 font-semibold text-slate-900">{vehicleLabel}</dd>
-                            </div>
-                            <div>
-                              <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Plate</dt>
-                              <dd class="mt-0.5 font-mono font-semibold text-slate-900">{d.plate || '—'}</dd>
-                            </div>
-                            <div>
-                              <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Phone</dt>
-                              <dd class="mt-0.5 text-slate-800">{d.phone || '—'}</dd>
-                            </div>
-                            <div>
-                              <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Email</dt>
-                              <dd class="mt-0.5 truncate text-slate-800">{d.email || '—'}</dd>
-                            </div>
-                          </dl>
-
-                          <div class="flex flex-wrap gap-2 pt-1">
-                            {canPreview && (
-                              <a
-                                href={`/drivers/${d.driver_id}/registration/approved?preview=1`}
-                                target="_blank"
-                                rel="noopener"
-                                data-heic-open={isHeic ? '1' : undefined}
-                                class="inline-flex h-9 items-center rounded-lg bg-brand-600 px-3.5 text-xs font-semibold text-white hover:bg-brand-700"
-                              >
-                                Open Full Image
-                              </a>
-                            )}
-                            {d.r2_key && (
-                              <a
-                                href={`/drivers/${d.driver_id}/registration/approved`}
-                                class="inline-flex h-9 items-center rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                              >
-                                Download Photo
-                              </a>
-                            )}
-                            <a
-                              href={`/drivers#driver-${d.driver_id}`}
-                              class="inline-flex h-9 items-center rounded-lg border border-brand-200 bg-brand-50 px-3.5 text-xs font-semibold text-brand-700 hover:bg-brand-100"
-                            >
-                              Open Driver Profile
-                            </a>
-                          </div>
-
-                          <details class="mt-3 rounded-lg border border-slate-200 bg-slate-50/60 p-3 text-sm">
-                            <summary class="cursor-pointer font-semibold text-slate-900">Edit Driver Van / Upload Registration</summary>
-                            <form method="post" action="/fleet" enctype="multipart/form-data" class="mt-3 grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                              <input type="hidden" name="ownership" value="Own" />
-                              <input type="hidden" name="driver_id" value={String(d.driver_id)} />
-                              <Field label="Year" required>
-                                <input name="year" type="number" min={1900} max={2100} required value={d.year ? String(d.year) : ''} />
-                              </Field>
-                              <Field label="Make" required>
-                                <input name="make" type="text" required maxlength={60} value={d.make ?? ''} />
-                              </Field>
-                              <Field label="Model" required>
-                                <input name="model" type="text" required maxlength={60} value={d.model ?? ''} />
-                              </Field>
-                              <Field label="Plate" required>
-                                <input name="plate" type="text" required maxlength={15} value={d.plate ?? ''} />
-                              </Field>
-                              <Field label="Registration Photo (optional)" className="sm:col-span-2 lg:col-span-4">
-                                <input name="registration" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" />
-                              </Field>
-                              <div class="flex justify-end border-t border-slate-100 pt-3 sm:col-span-2 lg:col-span-4">
-                                <PrimaryButton label="Save Driver Van" className="w-full sm:w-auto" />
-                              </div>
-                            </form>
-                          </details>
-                        </div>
-                      </div>
-                    </section>
-                  );
-                })}
-              </>
-            )}
+                    })}
+                  </>
+                )}
+              </select>
+            </Field>
+            <p class="text-xs text-slate-500">
+              Auto-named (e.g. AK01) · synced with driver profiles
+            </p>
           </div>
-        </Card>
+        </div>
+
+        <div
+          data-fleet-section="rental"
+          class="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs"
+        >
+          <div class="flex items-center justify-between gap-2 bg-brand-600 px-4 py-3 text-white">
+            <h2 class="text-sm font-bold uppercase tracking-wider">Rental</h2>
+            <span class="rounded-full bg-white/20 px-2.5 py-0.5 text-xs font-bold">
+              <span data-fleet-section-count="rental">{rentalVans.length}</span>
+            </span>
+          </div>
+          <div class="space-y-2.5 p-4">
+            <Field label="Select Van">
+              <select
+                data-fleet-picker="rental"
+                data-placeholder-prefix="Select rental van"
+                aria-label="Select Rental Van"
+                disabled={rentalVans.length === 0}
+              >
+                {rentalVans.length === 0 ? (
+                  <option value="">No rental vans</option>
+                ) : (
+                  <>
+                    <option value="">Select rental van ({rentalVans.length})...</option>
+                    {rentalVans.map(({ van: v }) => (
+                      <option
+                        value={`van-${v.id}`}
+                        data-fleet-option="rental"
+                        data-station={v.station.toLowerCase()}
+                        data-search={`${v.name} ${v.station} ${v.ownership} ${v.vehicle_type} ${v.make} ${v.model} ${v.plate}`.toLowerCase()}
+                      >
+                        {v.name} · {v.station} · {v.vehicle_type} · {v.plate}
+                        {v.active === 0 ? ' (Inactive)' : ''}
+                      </option>
+                    ))}
+                  </>
+                )}
+              </select>
+            </Field>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+              {rentalUrgentCount > 0 ? (
+                <Badge text={`${rentalUrgentCount} ending / overdue`} tone="amber" />
+              ) : (
+                <span>Available in Dispatch vehicle list</span>
+              )}
+              <a href="/dispatch" class="font-semibold text-brand-700 hover:underline">
+                Dispatch →
+              </a>
+            </div>
+          </div>
+        </div>
       </div>
+
+      <section
+        data-fleet-detail-stage
+        class="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs sm:p-6"
+      >
+        <div data-fleet-placeholder class="py-4 text-center text-sm text-slate-500">
+          Select a van from <strong>Company Owned</strong>, <strong>Driver Owned</strong>, or <strong>Rental</strong> above to view details below.
+        </div>
+
+        {companyVans.map((item) => renderFleetVanDetail(item, 'company'))}
+        {rentalVans.map((item) => renderFleetVanDetail(item, 'rental'))}
+        {visibleOwnedVans.map((d) => {
+          const vehicleLabel = [d.year, d.make, d.model].filter(Boolean).join(' ') || '—';
+          const canPreview = Boolean(d.r2_key && d.format && ['jpg', 'png', 'heic'].includes(d.format));
+          const isHeic = d.format === 'heic';
+          return (
+            <section
+              id={`owned-${d.driver_id}`}
+              data-fleet-detail="owned"
+              data-fleet-value={`owned-${d.driver_id}`}
+              class="hidden"
+            >
+              <div class="flex flex-col gap-5 md:flex-row md:items-start">
+                <div class="shrink-0 md:w-80">
+                  {canPreview ? (
+                    <>
+                      <a
+                        href={`/drivers/${d.driver_id}/registration/approved?preview=1`}
+                        target="_blank"
+                        rel="noopener"
+                        data-heic-open={isHeic ? '1' : undefined}
+                        class="block overflow-hidden rounded-xl border border-slate-200 bg-white"
+                      >
+                        <img
+                          loading="lazy"
+                          decoding="async"
+                          data-heic-preview={isHeic ? '1' : undefined}
+                          alt={`${d.name} vehicle registration`}
+                          src={`/drivers/${d.driver_id}/registration/approved?preview=1`}
+                          class="max-h-72 w-full object-contain bg-slate-100"
+                        />
+                      </a>
+                      {isHeic && (
+                        <div data-heic-fallback class="hidden rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-500">
+                          Converting HEIC preview to JPEG...
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div class="rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-500">
+                      No registration photo uploaded for this vehicle.
+                    </div>
+                  )}
+                </div>
+
+                <div class="min-w-0 flex-1 space-y-4">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h3 class="font-mono text-lg font-bold text-brand-700">{d.van_name || 'Own Van'}</h3>
+                    <Badge text={d.station} tone="purple" />
+                    <Badge text="Own" tone="slate" />
+                    {d.status === 'Inactive' && <Badge text="Inactive" tone="red" />}
+                  </div>
+                  <dl class="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+                    <div>
+                      <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Van Name</dt>
+                      <dd class="mt-0.5 flex items-center gap-2 font-mono font-bold text-brand-700">
+                        <span>{d.van_name || 'Own Van'}</span>
+                        <Badge text="Own" tone="slate" />
+                      </dd>
+                    </div>
+                    <div>
+                      <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Driver</dt>
+                      <dd class="mt-0.5 font-semibold text-slate-900">
+                        {d.name} {d.driver_code ? <span class="font-mono text-xs text-brand-700">({d.driver_code})</span> : null}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Station</dt>
+                      <dd class="mt-0.5 text-slate-900">{d.station}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Vehicle</dt>
+                      <dd class="mt-0.5 font-semibold text-slate-900">{vehicleLabel}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Plate</dt>
+                      <dd class="mt-0.5 font-mono font-semibold text-slate-900">{d.plate || '—'}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Phone</dt>
+                      <dd class="mt-0.5 text-slate-800">{d.phone || '—'}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Email</dt>
+                      <dd class="mt-0.5 truncate text-slate-800">{d.email || '—'}</dd>
+                    </div>
+                  </dl>
+
+                  <div class="flex flex-wrap gap-2 pt-1">
+                    {canPreview && (
+                      <a
+                        href={`/drivers/${d.driver_id}/registration/approved?preview=1`}
+                        target="_blank"
+                        rel="noopener"
+                        data-heic-open={isHeic ? '1' : undefined}
+                        class="inline-flex h-9 items-center rounded-lg bg-brand-600 px-3.5 text-xs font-semibold text-white hover:bg-brand-700"
+                      >
+                        Open Full Image
+                      </a>
+                    )}
+                    {d.r2_key && (
+                      <a
+                        href={`/drivers/${d.driver_id}/registration/approved`}
+                        class="inline-flex h-9 items-center rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Download Photo
+                      </a>
+                    )}
+                    <a
+                      href={`/drivers#driver-${d.driver_id}`}
+                      class="inline-flex h-9 items-center rounded-lg border border-brand-200 bg-brand-50 px-3.5 text-xs font-semibold text-brand-700 hover:bg-brand-100"
+                    >
+                      Open Driver Profile
+                    </a>
+                  </div>
+
+                  <details class="mt-3 rounded-lg border border-slate-200 bg-slate-50/60 p-3 text-sm">
+                    <summary class="cursor-pointer font-semibold text-slate-900">Edit Driver Van / Upload Registration</summary>
+                    <form method="post" action="/fleet" enctype="multipart/form-data" class="mt-3 grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                      <input type="hidden" name="ownership" value="Own" />
+                      <input type="hidden" name="driver_id" value={String(d.driver_id)} />
+                      <Field label="Year" required>
+                        <input name="year" type="number" min={1900} max={2100} required value={d.year ? String(d.year) : ''} />
+                      </Field>
+                      <Field label="Make" required>
+                        <input name="make" type="text" required maxlength={60} value={d.make ?? ''} />
+                      </Field>
+                      <Field label="Model" required>
+                        <input name="model" type="text" required maxlength={60} value={d.model ?? ''} />
+                      </Field>
+                      <Field label="Plate" required>
+                        <input name="plate" type="text" required maxlength={15} value={d.plate ?? ''} />
+                      </Field>
+                      <Field label="Registration Photo (optional)" className="sm:col-span-2 lg:col-span-4">
+                        <input name="registration" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" />
+                      </Field>
+                      <div class="flex justify-end border-t border-slate-100 pt-3 sm:col-span-2 lg:col-span-4">
+                        <PrimaryButton label="Save Driver Van" className="w-full sm:w-auto" />
+                      </div>
+                    </form>
+                  </details>
+                </div>
+              </div>
+            </section>
+          );
+        })}
+      </section>
     </Layout>,
   );
 });

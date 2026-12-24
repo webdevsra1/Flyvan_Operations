@@ -522,11 +522,15 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect((await admin.request('/fleet/1/mileage', { method: 'POST', form: { day: pastSunday, odometer: '16500' } })).status).toBe(302);
     const fleetHtml = await (await admin.request('/fleet')).text();
     expect(fleetHtml).toContain('Company Owned');
-    expect(fleetHtml).toContain('Rental');
     expect(fleetHtml).toContain('Driver Owned');
+    expect(fleetHtml).toContain('Rental');
+    expect(fleetHtml.indexOf('data-fleet-section="company"')).toBeLessThan(fleetHtml.indexOf('data-fleet-section="owned"'));
+    expect(fleetHtml.indexOf('data-fleet-section="owned"')).toBeLessThan(fleetHtml.indexOf('data-fleet-section="rental"'));
     expect(fleetHtml).toContain('data-fleet-picker="company"');
     expect(fleetHtml).toContain('data-fleet-picker="rental"');
     expect(fleetHtml).toContain('data-fleet-picker="owned"');
+    expect(fleetHtml).toContain('data-fleet-detail-stage');
+    expect(fleetHtml).toContain('data-fleet-placeholder');
     expect(fleetHtml).toContain('Oil change due');
     expect(fleetHtml).toContain('Ottawa Rental 1');
     expect(fleetHtml).toContain('14 days');
