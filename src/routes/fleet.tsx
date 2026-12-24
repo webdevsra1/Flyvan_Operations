@@ -444,12 +444,16 @@ fleetRoutes.get('/fleet', async (c) => {
     sectionKey: 'company' | 'rental',
   ) => {
     const rBadge = rentalEndBadge(v, today);
+    const hasRentalCostData = v.rental_days !== null && v.rental_days > 0 && v.rental_cost_cents !== null;
+    const rentalDailyRateCents = hasRentalCostData
+      ? Math.round(v.rental_cost_cents! / v.rental_days!)
+      : null;
     const dailyRateCents = VEHICLE_DAILY_RATES_CENTS[v.vehicle_type] ?? 0;
     const billedRecoveryCents = rentalUsage.dispatchedDays * dailyRateCents;
-    const netRoiCents = v.rental_cost_cents !== null ? billedRecoveryCents - v.rental_cost_cents : null;
+    const netRoiCents = hasRentalCostData ? billedRecoveryCents - v.rental_cost_cents! : null;
     const costPerDispatchedDayCents =
-      v.rental_cost_cents !== null && rentalUsage.dispatchedDays > 0
-        ? Math.round(v.rental_cost_cents / rentalUsage.dispatchedDays)
+      hasRentalCostData && rentalUsage.dispatchedDays > 0
+        ? Math.round(v.rental_cost_cents! / rentalUsage.dispatchedDays)
         : null;
     const utilizationPct =
       v.rental_days && v.rental_days > 0 ? Math.min(100, Math.round((rentalUsage.dispatchedDays / v.rental_days) * 100)) : null;
@@ -633,58 +637,66 @@ fleetRoutes.get('/fleet', async (c) => {
             </div>
           </dl>
 
-          <div class="rounded-lg border border-brand-200/80 bg-brand-50/40 p-3 text-xs">
-            <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <span class="font-bold uppercase tracking-wider text-brand-900">Rental ROI Summary</span>
-              <span class="text-slate-600">
-                Vehicle rate: <strong>{formatMoney(dailyRateCents)}/day</strong> ({v.vehicle_type})
-              </span>
+          {hasRentalCostData && rentalDailyRateCents !== null ? (
+            <div class="rounded-lg border border-brand-200/80 bg-brand-50/40 p-3 text-xs">
+              <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span class="font-bold uppercase tracking-wider text-brand-900">Rental ROI Summary</span>
+                <span class="text-slate-600">
+                  Rental rate: <strong>{formatMoney(rentalDailyRateCents)}/day</strong>
+                </span>
+              </div>
+              <dl class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div>
+                  <dt class="font-semibold uppercase tracking-wide text-slate-500">Routes Covered</dt>
+                  <dd class="mt-0.5 text-sm font-semibold text-slate-900">
+                    {rentalUsage.routeCount} route{rentalUsage.routeCount === 1 ? '' : 's'}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="font-semibold uppercase tracking-wide text-slate-500">Dispatched Days</dt>
+                  <dd class="mt-0.5 text-sm font-semibold text-slate-900">
+                    {rentalUsage.dispatchedDays} day{rentalUsage.dispatchedDays === 1 ? '' : 's'}
+                    {utilizationPct !== null ? (
+                      <span class="ml-1.5 text-xs font-normal text-slate-500">({utilizationPct}% util.)</span>
+                    ) : null}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="font-semibold uppercase tracking-wide text-slate-500">Driver Van Charge</dt>
+                  <dd class="mt-0.5 text-sm font-semibold text-slate-900">
+                    {formatMoney(billedRecoveryCents)}
+                    {costPerDispatchedDayCents !== null ? (
+                      <span class="ml-1.5 text-xs font-normal text-slate-500">
+                        (cost {formatMoney(costPerDispatchedDayCents)}/active day)
+                      </span>
+                    ) : null}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="font-semibold uppercase tracking-wide text-slate-500">Net vs. Rental Cost</dt>
+                  <dd
+                    class={`mt-0.5 text-sm font-bold ${
+                      netRoiCents === null
+                        ? 'text-slate-900'
+                        : netRoiCents >= 0
+                          ? 'text-emerald-700'
+                          : 'text-rose-700'
+                    }`}
+                  >
+                    {netRoiCents === null
+                      ? '—'
+                      : `${netRoiCents >= 0 ? '+' : '−'}${formatMoney(Math.abs(netRoiCents))}`}
+                  </dd>
+                </div>
+              </dl>
             </div>
-            <dl class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div>
-                <dt class="font-semibold uppercase tracking-wide text-slate-500">Routes Covered</dt>
-                <dd class="mt-0.5 text-sm font-semibold text-slate-900">
-                  {rentalUsage.routeCount} route{rentalUsage.routeCount === 1 ? '' : 's'}
-                </dd>
-              </div>
-              <div>
-                <dt class="font-semibold uppercase tracking-wide text-slate-500">Dispatched Days</dt>
-                <dd class="mt-0.5 text-sm font-semibold text-slate-900">
-                  {rentalUsage.dispatchedDays} day{rentalUsage.dispatchedDays === 1 ? '' : 's'}
-                  {utilizationPct !== null ? (
-                    <span class="ml-1.5 text-xs font-normal text-slate-500">({utilizationPct}% util.)</span>
-                  ) : null}
-                </dd>
-              </div>
-              <div>
-                <dt class="font-semibold uppercase tracking-wide text-slate-500">Vehicle Recovery</dt>
-                <dd class="mt-0.5 text-sm font-semibold text-slate-900">
-                  {formatMoney(billedRecoveryCents)}
-                  {costPerDispatchedDayCents !== null ? (
-                    <span class="ml-1.5 text-xs font-normal text-slate-500">
-                      (cost {formatMoney(costPerDispatchedDayCents)}/active day)
-                    </span>
-                  ) : null}
-                </dd>
-              </div>
-              <div>
-                <dt class="font-semibold uppercase tracking-wide text-slate-500">Net vs. Rental Cost</dt>
-                <dd
-                  class={`mt-0.5 text-sm font-bold ${
-                    netRoiCents === null
-                      ? 'text-slate-900'
-                      : netRoiCents >= 0
-                        ? 'text-emerald-700'
-                        : 'text-rose-700'
-                  }`}
-                >
-                  {netRoiCents === null
-                    ? '—'
-                    : `${netRoiCents >= 0 ? '+' : '−'}${formatMoney(Math.abs(netRoiCents))}`}
-                </dd>
-              </div>
-            </dl>
-          </div>
+          ) : rentalUsage.routeCount > 0 ? (
+            <p class="text-xs text-slate-500">
+              Dispatched {rentalUsage.routeCount} route{rentalUsage.routeCount === 1 ? '' : 's'} across{' '}
+              {rentalUsage.dispatchedDays} day{rentalUsage.dispatchedDays === 1 ? '' : 's'}. Enter{' '}
+              <strong>Total Rented Days</strong> and <strong>Total Cost of Rental</strong> in Edit Vehicle Details to calculate Rental ROI.
+            </p>
+          ) : null}
         </div>
       )}
 

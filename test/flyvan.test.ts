@@ -698,6 +698,10 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(decodeURIComponent(rentalAssignRes.headers.get('location') ?? '')).toContain('Saved route OTTA1225');
     const fleetAfterRentalDispatch = await (await admin.request('/fleet')).text();
     expect(fleetAfterRentalDispatch).toContain('1 route');
+    expect(fleetAfterRentalDispatch).toContain('Rental rate:');
+    expect(fleetAfterRentalDispatch).toContain('$100.00/day');
+    expect(fleetAfterRentalDispatch).toContain('Driver Van Charge');
+    expect(fleetAfterRentalDispatch).not.toContain('Vehicle rate:');
     expect(fleetAfterRentalDispatch).toContain('$60.00');
     expect(fleetAfterRentalDispatch).toContain('−$1340.00');
 
