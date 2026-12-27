@@ -231,14 +231,18 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     });
     expect(identityPost.status).toBe(302);
 
-    // Onboarding page includes inline readable preview + in-page modal Read Agreement link (never navigates away and loses form/photos)
+    // Onboarding page includes Read Agreement in-page modal link without extra Open PDF / Download PDF / inline preview clutter
     const onboardPageHtml = await (await driverClient.request(invitePath)).text();
     expect(onboardPageHtml).toContain(`${invitePath}/contracts/1/read`);
+    expect(onboardPageHtml).toContain('Read Agreement');
     expect(onboardPageHtml).toContain('data-read-contract-modal="1"');
+    expect(onboardPageHtml).toContain('data-onboarding-form="1"');
     expect(onboardPageHtml).toContain('target="_blank"');
     expect(onboardPageHtml).toContain('id="contract-reader-dialog"');
     expect(onboardPageHtml).toContain('id="contract-reader-data-1"');
-    expect(onboardPageHtml).toContain('Preview agreement text here');
+    expect(onboardPageHtml).not.toContain('Preview agreement text here');
+    expect(onboardPageHtml).not.toContain('>Open PDF<');
+    expect(onboardPageHtml).not.toContain('>Download PDF<');
     expect(onboardPageHtml).toContain('2027 Driver Services Agreement');
 
     const readPageHtml = await (await driverClient.request(`${invitePath}/contracts/1/read`)).text();
@@ -280,7 +284,7 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(rentPdfText).toContain('$75');
     expect(rentPdfText).toContain('$90');
 
-    // Validation failure checks preserve inline form (400)
+    // Validation failure checks preserve inline form (400) and support async JSON so client files stay intact
     const buildOnboardForm = (overrides: Record<string, string | null> = {}) => {
       const fd = new FormData();
       const base: Record<string, string> = {
@@ -322,6 +326,17 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     });
     expect(badSigName.status).toBe(400);
     expect(await badSigName.text()).toContain('Electronic signature name must match');
+
+    const asyncBadSig = await driverClient.request(invitePath, {
+      method: 'POST',
+      headers: { 'X-Flyvan-Async': '1' },
+      multipart: buildOnboardForm({ signature_name: 'Wrong Name' }),
+    });
+    expect(asyncBadSig.status).toBe(400);
+    expect(await asyncBadSig.json()).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Electronic signature name must match'),
+    });
 
     // Valid rental submission (with extra whitespace in signature_name normalized)
     const validSubmit = await driverClient.request(invitePath, {

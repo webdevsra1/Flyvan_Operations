@@ -205,9 +205,11 @@
     });
   }
 
-  // Loading button states for slow forms (OCR / Bulk PDF import / Personalize / Onboarding)
+  // Loading button states for slow forms (OCR / Bulk PDF import / Personalize)
   for (const form of document.querySelectorAll('form[data-loading-text]')) {
-    form.addEventListener('submit', () => {
+    if (form.hasAttribute('data-onboarding-form')) continue;
+    form.addEventListener('submit', (e) => {
+      if (e.defaultPrevented) return;
       const btn = form.querySelector('button[type="submit"], button:not([type])');
       const text = form.getAttribute('data-loading-text');
       if (btn && text) {
@@ -221,6 +223,126 @@
           note.textContent = 'Uploading securely — please keep this page open until it finishes.';
           btn.parentElement?.appendChild(note);
         }
+      }
+    });
+  }
+
+  // Onboarding form: live signature check + async submit so errors never wipe fields or attached files
+  const onboardForm = document.querySelector('form[data-onboarding-form]');
+  if (onboardForm) {
+    const errorBanner = document.getElementById('onboard-error-banner');
+    const errorMsgEl = errorBanner?.querySelector('[data-onboard-error-msg]');
+    const nameInput = onboardForm.querySelector('input[name="name"]');
+    const sigInput = onboardForm.querySelector('input[name="signature_name"]');
+    const sigMatchMsg = onboardForm.querySelector('[data-signature-match-msg]');
+    const frontInput = onboardForm.querySelector('input[name="front"]');
+    const backInput = onboardForm.querySelector('input[name="back"]');
+    const submitBtn = onboardForm.querySelector('button[type="submit"], button:not([type])');
+    const origBtnText = submitBtn?.textContent || 'Submit Onboarding Details';
+    const loadingText = onboardForm.getAttribute('data-loading-text') || 'Encrypting & submitting...';
+
+    const normalizeName = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+    const syncSignatureLive = () => {
+      if (!sigInput || !nameInput || !sigMatchMsg) return true;
+      const legal = nameInput.value || '';
+      const typed = sigInput.value || '';
+      if (!typed.trim()) {
+        sigMatchMsg.classList.add('hidden');
+        sigInput.classList.remove('border-rose-400', 'border-emerald-500');
+        return false;
+      }
+      const matches = normalizeName(typed) === normalizeName(legal);
+      sigMatchMsg.classList.remove('hidden');
+      sigMatchMsg.classList.toggle('text-emerald-700', matches);
+      sigMatchMsg.classList.toggle('text-rose-600', !matches);
+      sigMatchMsg.textContent = matches
+        ? 'Signature matches your legal name.'
+        : `Signature must match "${legal.trim()}" above.`;
+      sigInput.classList.toggle('border-rose-400', !matches);
+      sigInput.classList.toggle('border-emerald-500', matches);
+      return matches;
+    };
+
+    sigInput?.addEventListener('input', syncSignatureLive);
+    nameInput?.addEventListener('input', syncSignatureLive);
+
+    const showOnboardError = (msg, focusEl) => {
+      if (errorBanner && errorMsgEl) {
+        errorMsgEl.textContent = msg;
+        errorBanner.classList.remove('hidden');
+      }
+      if (focusEl && typeof focusEl.focus === 'function') {
+        focusEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        focusEl.focus();
+      } else {
+        errorBanner?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    };
+
+    const setBusy = (busy) => {
+      if (submitBtn) {
+        submitBtn.disabled = busy;
+        submitBtn.textContent = busy ? loadingText : origBtnText;
+      }
+      const existingNote = onboardForm.querySelector('[data-loading-note]');
+      if (busy && !existingNote && submitBtn) {
+        const note = document.createElement('p');
+        note.setAttribute('data-loading-note', '1');
+        note.setAttribute('role', 'status');
+        note.className = 'mt-2 text-xs font-medium text-brand-700';
+        note.textContent = 'Uploading securely — please keep this page open until it finishes.';
+        submitBtn.parentElement?.appendChild(note);
+      } else if (!busy && existingNote) {
+        existingNote.remove();
+      }
+    };
+
+    window.addEventListener('pageshow', () => setBusy(false));
+
+    onboardForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (errorBanner) errorBanner.classList.add('hidden');
+
+      if (!onboardForm.reportValidity()) return;
+
+      const hasFront = Boolean(frontInput?.files?.length);
+      const hasBack = Boolean(backInput?.files?.length);
+      if (hasFront !== hasBack) {
+        showOnboardError('Please upload both front and back driver’s licence photos together.', hasFront ? backInput : frontInput);
+        return;
+      }
+
+      if (sigInput && (sigInput.required || sigInput.value.trim())) {
+        if (!syncSignatureLive()) {
+          showOnboardError(
+            `Electronic signature name must match your legal name ("${(nameInput?.value || '').trim()}").`,
+            sigInput,
+          );
+          return;
+        }
+      }
+
+      setBusy(true);
+      try {
+        const res = await fetch(onboardForm.action, {
+          method: 'POST',
+          body: new FormData(onboardForm),
+          headers: { 'X-Flyvan-Async': '1' },
+        });
+        const data = await res.json().catch(() => null);
+        if (data?.ok && data.redirect) {
+          window.location.assign(data.redirect);
+          return;
+        }
+        setBusy(false);
+        showOnboardError(
+          data?.error || 'Could not submit onboarding details. Please check your entries and try again.',
+          sigInput && data?.error?.toLowerCase().includes('signature') ? sigInput : null,
+        );
+      } catch {
+        setBusy(false);
+        showOnboardError('Network error while submitting. Your details and photos are still attached — please try again.');
       }
     });
   }

@@ -422,7 +422,14 @@ function renderOnboardingForm(
       subtitle="Complete your profile details, vehicle selection, and electronic agreements."
     >
       <div class="mx-auto max-w-3xl space-y-6">
-        {errorMsg && <Alert message={errorMsg} tone="error" title="Please check the highlighted details" />}
+        <div id="onboard-error-banner" class={errorMsg ? '' : 'hidden'} role="alert">
+          <div class="flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900">
+            <div class="min-w-0 flex-1">
+              <p class="font-bold">Please check the highlighted details</p>
+              <p data-onboard-error-msg class="mt-0.5">{errorMsg || ''}</p>
+            </div>
+          </div>
+        </div>
 
         {hasContracts && (
           <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand-200 bg-brand-50 px-4 py-3 text-sm text-brand-950">
@@ -439,7 +446,7 @@ function renderOnboardingForm(
           </div>
         )}
 
-        <form method="post" action={`/onboard/${rawToken}`} enctype="multipart/form-data" class="space-y-6" data-loading-text="Encrypting & submitting...">
+        <form method="post" action={`/onboard/${rawToken}`} enctype="multipart/form-data" data-onboarding-form="1" class="space-y-6" data-loading-text="Encrypting & submitting...">
           <Card title="1. Personal & Contact Information">
             <div class="grid gap-4 sm:grid-cols-2">
               <Field label="Legal Full Name" required>
@@ -600,7 +607,7 @@ function renderOnboardingForm(
           {hasContracts && (
             <Card
               title="5. Review & Sign Your Contracts"
-              subtitle="Read each agreement right below (or open/download the PDF), tick each review box, and type your exact legal name to sign electronically. Your signed name and date are stamped onto the bottom of each PDF."
+              subtitle="Click Read Agreement to review each document, tick each review box, and type your exact legal name to sign electronically. After approval, you will receive the signed PDF by email."
             >
               <div class="space-y-4">
                 {generalDocs.map((d) => {
@@ -609,34 +616,16 @@ function renderOnboardingForm(
                     <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
                       <div class="flex flex-wrap items-center justify-between gap-2">
                         <strong class="text-sm text-slate-900">{d.title}</strong>
-                        <div class="flex flex-wrap items-center gap-2">
-                          <a
-                            href={`/onboard/${rawToken}/contracts/${d.id}/read`}
-                            target="_blank"
-                            rel="noopener"
-                            data-read-contract-modal={String(d.id)}
-                            data-contract-title={d.title}
-                            data-contract-pdf={`/onboard/${rawToken}/contracts/${d.id}`}
-                            data-contract-download={`/onboard/${rawToken}/contracts/${d.id}?download=1`}
-                            class="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
-                          >
-                            Read Agreement
-                          </a>
-                          <a
-                            href={`/onboard/${rawToken}/contracts/${d.id}`}
-                            target="_blank"
-                            rel="noopener"
-                            class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                          >
-                            Open PDF
-                          </a>
-                          <a
-                            href={`/onboard/${rawToken}/contracts/${d.id}?download=1`}
-                            class="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-50"
-                          >
-                            Download PDF
-                          </a>
-                        </div>
+                        <a
+                          href={`/onboard/${rawToken}/contracts/${d.id}/read`}
+                          target="_blank"
+                          rel="noopener"
+                          data-read-contract-modal={String(d.id)}
+                          data-contract-title={d.title}
+                          class="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
+                        >
+                          Read Agreement
+                        </a>
                       </div>
                       <template id={`contract-reader-data-${d.id}`}>
                         {previewPages.some((t) => t.trim()) ? (
@@ -654,29 +643,18 @@ function renderOnboardingForm(
                           </div>
                         ) : (
                           <div class="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-                            This PDF appears to be scanned as an image rather than selectable text. Use Open PDF or Download PDF above to view it on your device.
+                            <p>This PDF appears to be scanned as an image rather than selectable text.</p>
+                            <a
+                              href={`/onboard/${rawToken}/contracts/${d.id}`}
+                              target="_blank"
+                              rel="noopener"
+                              class="mt-2 inline-flex rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                            >
+                              View Scanned Document →
+                            </a>
                           </div>
                         )}
                       </template>
-                      {previewPages.some((t) => t.trim()) && (
-                        <details class="mt-3 rounded-lg border border-slate-200 bg-white">
-                          <summary class="cursor-pointer px-3 py-2 text-xs font-semibold text-brand-700 hover:bg-slate-50">
-                            Preview agreement text here ▾
-                          </summary>
-                          <div class="max-h-72 overflow-y-auto border-t border-slate-200 p-3 space-y-3">
-                            {previewPages.map((txt, idx) => (
-                              <div>
-                                {previewPages.length > 1 && (
-                                  <div class="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                                    Page {idx + 1}
-                                  </div>
-                                )}
-                                <pre class="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-slate-800">{txt}</pre>
-                              </div>
-                            ))}
-                          </div>
-                        </details>
-                      )}
                       <label class="mt-3 flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
                         <input
                           type="checkbox"
@@ -703,34 +681,16 @@ function renderOnboardingForm(
                         <div class="rounded-lg border border-brand-200 bg-white p-3.5">
                           <div class="flex flex-wrap items-center justify-between gap-2">
                             <strong class="text-sm text-slate-900">{d.title}</strong>
-                            <div class="flex flex-wrap items-center gap-2">
-                              <a
-                                href={`/onboard/${rawToken}/contracts/${d.id}/read`}
-                                target="_blank"
-                                rel="noopener"
-                                data-read-contract-modal={String(d.id)}
-                                data-contract-title={d.title}
-                                data-contract-pdf={`/onboard/${rawToken}/contracts/${d.id}`}
-                                data-contract-download={`/onboard/${rawToken}/contracts/${d.id}?download=1`}
-                                class="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
-                              >
-                                Read Agreement
-                              </a>
-                              <a
-                                href={`/onboard/${rawToken}/contracts/${d.id}`}
-                                target="_blank"
-                                rel="noopener"
-                                class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                              >
-                                Open PDF
-                              </a>
-                              <a
-                                href={`/onboard/${rawToken}/contracts/${d.id}?download=1`}
-                                class="rounded-lg bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-100"
-                              >
-                                Download PDF
-                              </a>
-                            </div>
+                            <a
+                              href={`/onboard/${rawToken}/contracts/${d.id}/read`}
+                              target="_blank"
+                              rel="noopener"
+                              data-read-contract-modal={String(d.id)}
+                              data-contract-title={d.title}
+                              class="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
+                            >
+                              Read Agreement
+                            </a>
                           </div>
                           <template id={`contract-reader-data-${d.id}`}>
                             {previewPages.some((t) => t.trim()) ? (
@@ -748,29 +708,18 @@ function renderOnboardingForm(
                               </div>
                             ) : (
                               <div class="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-                                This PDF appears to be scanned as an image rather than selectable text. Use Open PDF or Download PDF above to view it on your device.
+                                <p>This PDF appears to be scanned as an image rather than selectable text.</p>
+                                <a
+                                  href={`/onboard/${rawToken}/contracts/${d.id}`}
+                                  target="_blank"
+                                  rel="noopener"
+                                  class="mt-2 inline-flex rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                                >
+                                  View Scanned Document →
+                                </a>
                               </div>
                             )}
                           </template>
-                          {previewPages.some((t) => t.trim()) && (
-                            <details class="mt-3 rounded-lg border border-slate-200 bg-slate-50/50">
-                              <summary class="cursor-pointer px-3 py-2 text-xs font-semibold text-brand-700 hover:bg-slate-100">
-                                Preview agreement text here ▾
-                              </summary>
-                              <div class="max-h-72 overflow-y-auto border-t border-slate-200 bg-white p-3 space-y-3">
-                                {previewPages.map((txt, idx) => (
-                                  <div>
-                                    {previewPages.length > 1 && (
-                                      <div class="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                                        Page {idx + 1}
-                                      </div>
-                                    )}
-                                    <pre class="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-slate-800">{txt}</pre>
-                                  </div>
-                                ))}
-                              </div>
-                            </details>
-                          )}
                           <label class="mt-3 flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
                             <input
                               type="checkbox"
@@ -800,6 +749,7 @@ function renderOnboardingForm(
                       placeholder={values.name}
                     />
                   </Field>
+                  <p data-signature-match-msg class="hidden text-xs font-semibold" role="status" />
 
                   <label class="flex cursor-pointer items-start gap-3 text-sm text-slate-800">
                     <input
@@ -844,24 +794,6 @@ function renderOnboardingForm(
                 >
                   ×
                 </button>
-              </div>
-              <div class="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50/70 px-5 py-2.5">
-                <a
-                  id="contract-reader-pdf"
-                  href="#"
-                  target="_blank"
-                  rel="noopener"
-                  class="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  Open Original PDF
-                </a>
-                <a
-                  id="contract-reader-download"
-                  href="#"
-                  class="inline-flex h-8 items-center rounded-lg border border-brand-200 bg-brand-50 px-3 text-xs font-semibold text-brand-700 hover:bg-brand-100"
-                >
-                  Download PDF
-                </a>
               </div>
               <div id="contract-reader-body" class="flex-1 overflow-y-auto px-5 py-4" />
               <div class="flex justify-end border-t border-slate-200 bg-slate-50/70 px-5 py-3">
@@ -1004,7 +936,12 @@ onboardingRoutes.post('/onboard/:token', async (c) => {
     reviewedIds,
   };
 
+  const isAsync = c.req.header('x-flyvan-async') === '1';
+
   const fail = async (msg: string, status: 400 | 410 = 400) => {
+    if (isAsync) {
+      return c.json({ ok: false, error: msg }, status);
+    }
     const previews = status === 400 ? await loadContractPreviews(c.env, invite.token_hash, contracts) : new Map<number, string[]>();
     return c.html(renderOnboardingForm(rawToken, invite, contracts, values, msg, previews), status);
   };
@@ -1269,8 +1206,17 @@ onboardingRoutes.post('/onboard/:token', async (c) => {
   } catch (err) {
     // Release invite lock on failure before completion
     await c.env.DB.prepare('UPDATE invites SET used = 0 WHERE token_hash = ?').bind(invite.token_hash).run();
+    if (isAsync) {
+      return c.json(
+        { ok: false, error: 'Submission could not be completed. Please review your details and try again.' },
+        500,
+      );
+    }
     throw err;
   }
 
+  if (isAsync) {
+    return c.json({ ok: true, redirect: '/submitted' });
+  }
   return c.redirect('/submitted');
 });
