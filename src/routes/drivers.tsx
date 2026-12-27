@@ -8,13 +8,13 @@ import {
   formatTorontoTimestamp,
   type Station,
 } from '../lib/constants';
-import { randomToken, sha256Hex, unsealFromR2, unsealText } from '../lib/crypto';
+import { randomToken, sealToR2, sha256Hex, unsealFromR2, unsealText } from '../lib/crypto';
 import { emailSchema } from '../lib/validation';
 import { checkRateLimit, getClientIp, stationAllowed, verifyUserPassword, type AppVariables, type AuthUser } from '../services/auth';
 import { recordAudit } from '../services/audit';
 import { sendOnboardingInviteEmail, sendSignedContractsEmail } from '../services/email';
 import { syncDriverOwnVanName } from '../services/own-vans';
-import { extractAllPagesLayoutText, needsPdfCompatRewrite, rewritePdfClassicXref } from '../services/pdf';
+import { extractAllPagesLayoutText, needsPdfCompatRewrite, rewritePdfClassicXref, stampCompanyApprovalOnContractPdf } from '../services/pdf';
 import { Layout } from '../views/layout';
 import { Alert, Badge, Card, DataTable, Field, PrimaryButton, SecondaryButton } from '../views/ui';
 
@@ -1920,14 +1920,60 @@ driverRoutes.post('/drivers/:id/approve', async (c) => {
         .all<{ document_id: number; kind: 'general' | 'rental' }>()
     ).results.filter((doc) => doc.kind !== 'rental' || pendingVehicle?.choice === 'rental');
 
+    const approvedAtIso = new Date().toISOString();
+    const adminSignatory = user.fullName?.trim() || user.username;
+
     if (reqDocs.length > 0) {
       const signedDocs = (
-        await c.env.DB.prepare('SELECT document_id FROM contract_signatures WHERE invite_token_hash = ?')
+        await c.env.DB.prepare(
+          `SELECT cs.id, cs.document_id, cs.document_sha256, cs.personalized_r2_key, cs.signer_name, cd.kind
+           FROM contract_signatures cs
+           JOIN contract_documents cd ON cd.id = cs.document_id
+           WHERE cs.invite_token_hash = ?`,
+        )
           .bind(update.invite_token_hash)
-          .all<{ document_id: number }>()
+          .all<{
+            id: number;
+            document_id: number;
+            document_sha256: string;
+            personalized_r2_key: string;
+            signer_name: string;
+            kind: 'general' | 'rental';
+          }>()
       ).results;
       const signedSet = new Set(signedDocs.map((s) => s.document_id));
       setContractYes = reqDocs.every((doc) => signedSet.has(doc.document_id));
+
+      for (const cs of signedDocs) {
+        if (cs.kind !== 'general' || !cs.personalized_r2_key) continue;
+        const signedBytes = await unsealFromR2(
+          c.env.FILES,
+          cs.personalized_r2_key,
+          `invite-contract/${update.invite_token_hash}/${cs.document_id}`,
+          c.env.DATA_KEY,
+        );
+        if (!signedBytes) continue;
+        if ((await sha256Hex(signedBytes)) !== cs.document_sha256) continue;
+        const { bytes: counterSigned, stamped } = await stampCompanyApprovalOnContractPdf(
+          signedBytes,
+          adminSignatory,
+          approvedAtIso,
+        );
+        if (stamped) {
+          const newSha = await sha256Hex(counterSigned);
+          await sealToR2(
+            c.env.FILES,
+            cs.personalized_r2_key,
+            counterSigned,
+            `invite-contract/${update.invite_token_hash}/${cs.document_id}`,
+            c.env.DATA_KEY,
+            { sha256: newSha, signer: cs.signer_name, approved_by: adminSignatory, approved_at: approvedAtIso },
+          );
+          await c.env.DB.prepare('UPDATE contract_signatures SET document_sha256 = ? WHERE id = ?')
+            .bind(newSha, cs.id)
+            .run();
+        }
+      }
     }
   }
 

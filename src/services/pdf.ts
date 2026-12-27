@@ -333,6 +333,96 @@ export async function rewritePdfClassicXref(bytes: Uint8Array): Promise<Uint8Arr
   return saveCompatPdf(pdfDoc);
 }
 
+function drawElectronicSignatureBox(params: {
+  page: ReturnType<PDFDocument['getPages']>[number];
+  boxX: number;
+  boxY: number;
+  boxW: number;
+  boxH: number;
+  leftTitle: string;
+  rightTitle: string;
+  signerText: string;
+  subLeftText: string;
+  dateText: string;
+  subRightText: string;
+  italicFont: Awaited<ReturnType<PDFDocument['embedFont']>>;
+  regularFont: Awaited<ReturnType<PDFDocument['embedFont']>>;
+  boldFont: Awaited<ReturnType<PDFDocument['embedFont']>>;
+}) {
+  const { page, boxX, boxY, boxW, boxH, leftTitle, rightTitle, signerText, subLeftText, dateText, subRightText, italicFont, regularFont, boldFont } = params;
+
+  page.drawRectangle({
+    x: boxX,
+    y: boxY,
+    width: boxW,
+    height: boxH,
+    color: rgb(0.97, 0.96, 1),
+    borderColor: rgb(0.32, 0.04, 0.72),
+    borderWidth: 0.9,
+  });
+
+  page.drawText(leftTitle, {
+    x: boxX + 14,
+    y: boxY + boxH - 17,
+    size: 8.5,
+    font: boldFont,
+    color: rgb(0.32, 0.04, 0.72),
+  });
+
+  let sigSize = 15;
+  while (italicFont.widthOfTextAtSize(signerText, sigSize) > 260 && sigSize > 8) {
+    sigSize -= 0.5;
+  }
+  page.drawText(signerText, {
+    x: boxX + 14,
+    y: boxY + 34,
+    size: sigSize,
+    font: italicFont,
+    color: rgb(0.08, 0.08, 0.25),
+  });
+  page.drawLine({
+    start: { x: boxX + 14, y: boxY + 29 },
+    end: { x: boxX + 290, y: boxY + 29 },
+    thickness: 0.6,
+    color: rgb(0.45, 0.45, 0.55),
+  });
+  page.drawText(winAnsiSafe(subLeftText), {
+    x: boxX + 14,
+    y: boxY + 14,
+    size: 8,
+    font: regularFont,
+    color: rgb(0.28, 0.28, 0.36),
+  });
+
+  page.drawText(rightTitle, {
+    x: boxX + 320,
+    y: boxY + boxH - 17,
+    size: 7.5,
+    font: boldFont,
+    color: rgb(0.4, 0.4, 0.5),
+  });
+  page.drawText(winAnsiSafe(dateText), {
+    x: boxX + 320,
+    y: boxY + 34,
+    size: 11,
+    font: regularFont,
+    color: rgb(0.08, 0.08, 0.14),
+  });
+  page.drawLine({
+    start: { x: boxX + 320, y: boxY + 29 },
+    end: { x: boxX + boxW - 14, y: boxY + 29 },
+    thickness: 0.6,
+    color: rgb(0.45, 0.45, 0.55),
+  });
+  page.drawText(winAnsiSafe(subRightText), {
+    x: boxX + 320,
+    y: boxY + 14,
+    size: 7.5,
+    font: regularFont,
+    color: rgb(0.35, 0.35, 0.42),
+  });
+}
+
 export async function stampSignatureOnContractPdf(
   sourceBytes: Uint8Array,
   signerName: string,
@@ -360,115 +450,90 @@ export async function stampSignatureOnContractPdf(
 
   if (isDriverAgreement) {
     const page = pages[0];
-    // Stamp italic driver name directly on the "Driver: ______" underline (y=136.95, x=85..295)
-    let sigSize = 12.5;
-    while (italicFont.widthOfTextAtSize(safeName, sigSize) > 192 && sigSize > 7) {
-      sigSize -= 0.5;
+    if (pageText.includes('Driver: _')) {
+      // Legacy template with underline for Driver
+      let sigSize = 12.5;
+      while (italicFont.widthOfTextAtSize(safeName, sigSize) > 192 && sigSize > 7) {
+        sigSize -= 0.5;
+      }
+      page.drawText(safeName, {
+        x: 92,
+        y: 139.0,
+        size: sigSize,
+        font: italicFont,
+        color: rgb(0.08, 0.08, 0.25),
+      });
+      let dateSize = 9.5;
+      while (regularFont.widthOfTextAtSize(dateOnly, dateSize) > 90 && dateSize > 6.5) {
+        dateSize -= 0.25;
+      }
+      page.drawText(dateOnly, {
+        x: 326,
+        y: 139.0,
+        size: dateSize,
+        font: regularFont,
+        color: rgb(0.08, 0.08, 0.14),
+      });
+      page.drawText(winAnsiSafe(`Electronically signed by ${safeName} on ${timestamp} (America/Toronto)`), {
+        x: 54.1,
+        y: 120,
+        size: 7.5,
+        font: regularFont,
+        color: rgb(0.35, 0.35, 0.42),
+      });
+    } else if (pageText.includes('Flyvan authorized signer:')) {
+      // Intermediate revised template keeping Flyvan underline
+      drawElectronicSignatureBox({
+        page,
+        boxX: 54,
+        boxY: 52,
+        boxW: 504,
+        boxH: 74,
+        leftTitle: 'DRIVER ELECTRONIC SIGNATURE',
+        rightTitle: 'DATE SIGNED',
+        signerText: safeName,
+        subLeftText: `Printed Name: ${safeName}`,
+        dateText: dateOnly,
+        subRightText: `${timestamp} (America/Toronto)`,
+        italicFont,
+        regularFont,
+        boldFont,
+      });
+    } else {
+      // Signature-free Driver Services Agreement: Box 1 (Driver) on top, Box 2 (Flyvan Approval) below on Approve
+      drawElectronicSignatureBox({
+        page,
+        boxX: 54,
+        boxY: 186,
+        boxW: 504,
+        boxH: 78,
+        leftTitle: 'DRIVER ELECTRONIC SIGNATURE',
+        rightTitle: 'DATE SIGNED',
+        signerText: safeName,
+        subLeftText: `Printed Name: ${safeName}`,
+        dateText: dateOnly,
+        subRightText: `${timestamp} (America/Toronto)`,
+        italicFont,
+        regularFont,
+        boldFont,
+      });
     }
-    page.drawText(safeName, {
-      x: 92,
-      y: 139.0,
-      size: sigSize,
-      font: italicFont,
-      color: rgb(0.08, 0.08, 0.25),
-    });
-
-    // Stamp signing date on the "Date: ______" underline (x=322..412)
-    let dateSize = 9.5;
-    while (regularFont.widthOfTextAtSize(dateOnly, dateSize) > 90 && dateSize > 6.5) {
-      dateSize -= 0.25;
-    }
-    page.drawText(dateOnly, {
-      x: 326,
-      y: 139.0,
-      size: dateSize,
-      font: regularFont,
-      color: rgb(0.08, 0.08, 0.14),
-    });
-
-    page.drawText(winAnsiSafe(`Electronically signed by ${safeName} on ${timestamp} (America/Toronto)`), {
-      x: 54.1,
-      y: 120,
-      size: 7.5,
-      font: regularFont,
-      color: rgb(0.35, 0.35, 0.42),
-    });
   } else if (isRentalAgreement) {
-    const page = pages[0];
-    const boxX = 52;
-    const boxY = 136;
-    const boxW = 508;
-    const boxH = 78;
-
-    page.drawRectangle({
-      x: boxX,
-      y: boxY,
-      width: boxW,
-      height: boxH,
-      color: rgb(0.97, 0.96, 1),
-      borderColor: rgb(0.32, 0.04, 0.72),
-      borderWidth: 0.9,
-    });
-
-    page.drawText('DRIVER ELECTRONIC SIGNATURE', {
-      x: boxX + 14,
-      y: boxY + boxH - 17,
-      size: 8.5,
-      font: boldFont,
-      color: rgb(0.32, 0.04, 0.72),
-    });
-
-    let sigSize = 15;
-    while (italicFont.widthOfTextAtSize(safeName, sigSize) > 260 && sigSize > 8) {
-      sigSize -= 0.5;
-    }
-    page.drawText(safeName, {
-      x: boxX + 14,
-      y: boxY + 34,
-      size: sigSize,
-      font: italicFont,
-      color: rgb(0.08, 0.08, 0.25),
-    });
-    page.drawLine({
-      start: { x: boxX + 14, y: boxY + 29 },
-      end: { x: boxX + 290, y: boxY + 29 },
-      thickness: 0.6,
-      color: rgb(0.45, 0.45, 0.55),
-    });
-    page.drawText(winAnsiSafe(`Printed Name: ${safeName}`), {
-      x: boxX + 14,
-      y: boxY + 14,
-      size: 8,
-      font: regularFont,
-      color: rgb(0.28, 0.28, 0.36),
-    });
-
-    page.drawText('DATE SIGNED', {
-      x: boxX + 320,
-      y: boxY + boxH - 17,
-      size: 7.5,
-      font: boldFont,
-      color: rgb(0.4, 0.4, 0.5),
-    });
-    page.drawText(dateOnly, {
-      x: boxX + 320,
-      y: boxY + 34,
-      size: 11,
-      font: regularFont,
-      color: rgb(0.08, 0.08, 0.14),
-    });
-    page.drawLine({
-      start: { x: boxX + 320, y: boxY + 29 },
-      end: { x: boxX + boxW - 14, y: boxY + 29 },
-      thickness: 0.6,
-      color: rgb(0.45, 0.45, 0.55),
-    });
-    page.drawText(winAnsiSafe(`${timestamp} (America/Toronto)`), {
-      x: boxX + 320,
-      y: boxY + 14,
-      size: 7.5,
-      font: regularFont,
-      color: rgb(0.35, 0.35, 0.42),
+    drawElectronicSignatureBox({
+      page: pages[0],
+      boxX: 52,
+      boxY: 136,
+      boxW: 508,
+      boxH: 78,
+      leftTitle: 'DRIVER ELECTRONIC SIGNATURE',
+      rightTitle: 'DATE SIGNED',
+      signerText: safeName,
+      subLeftText: `Printed Name: ${safeName}`,
+      dateText: dateOnly,
+      subRightText: `${timestamp} (America/Toronto)`,
+      italicFont,
+      regularFont,
+      boldFont,
     });
   } else {
     // Generic custom PDF: append a clean, non-overlapping Electronic Signature Page
@@ -480,59 +545,134 @@ export async function stampSignatureOnContractPdf(
       font: boldFont,
       color: rgb(0.32, 0.04, 0.72),
     });
-    sigPage.drawText('This page records the driver electronic signature for the preceding agreement.', {
+    sigPage.drawText('This page records the electronic signatures for the preceding agreement.', {
       x: 54,
       y: 696,
       size: 10,
       font: regularFont,
       color: rgb(0.3, 0.3, 0.38),
     });
-    sigPage.drawRectangle({
-      x: 54,
-      y: 590,
-      width: 504,
-      height: 82,
-      color: rgb(0.97, 0.96, 1),
-      borderColor: rgb(0.32, 0.04, 0.72),
-      borderWidth: 1,
-    });
-    sigPage.drawText(safeName, {
-      x: 68,
-      y: 632,
-      size: 16,
-      font: italicFont,
-      color: rgb(0.08, 0.08, 0.25),
-    });
-    sigPage.drawLine({
-      start: { x: 68, y: 626 },
-      end: { x: 340, y: 626 },
-      thickness: 0.7,
-      color: rgb(0.45, 0.45, 0.55),
-    });
-    sigPage.drawText(winAnsiSafe(`Signed electronically by ${safeName}`), {
-      x: 68,
-      y: 608,
-      size: 8.5,
-      font: regularFont,
-      color: rgb(0.3, 0.3, 0.38),
-    });
-    sigPage.drawText(dateOnly, {
-      x: 370,
-      y: 632,
-      size: 11,
-      font: regularFont,
-      color: rgb(0.08, 0.08, 0.14),
-    });
-    sigPage.drawText(winAnsiSafe(`${timestamp} (America/Toronto)`), {
-      x: 370,
-      y: 608,
-      size: 8,
-      font: regularFont,
-      color: rgb(0.35, 0.35, 0.42),
+    drawElectronicSignatureBox({
+      page: sigPage,
+      boxX: 54,
+      boxY: 590,
+      boxW: 504,
+      boxH: 82,
+      leftTitle: 'DRIVER ELECTRONIC SIGNATURE',
+      rightTitle: 'DATE SIGNED',
+      signerText: safeName,
+      subLeftText: `Signed electronically by ${safeName}`,
+      dateText: dateOnly,
+      subRightText: `${timestamp} (America/Toronto)`,
+      italicFont,
+      regularFont,
+      boldFont,
     });
   }
 
   return saveCompatPdf(pdfDoc);
+}
+
+export async function stampCompanyApprovalOnContractPdf(
+  sourceBytes: Uint8Array,
+  adminName: string,
+  approvedAtIso: string,
+): Promise<{ bytes: Uint8Array; stamped: boolean }> {
+  const allPages = await extractAllPagesLayoutText(sourceBytes);
+  const firstPageText = allPages[0] ?? '';
+  const isRentalAgreement =
+    firstPageText.includes('FLYVAN VEHICLE RENTAL AGREEMENT 2027') && firstPageText.includes('Driver legal name:');
+  if (isRentalAgreement) {
+    return { bytes: sourceBytes, stamped: false };
+  }
+
+  const pdfDoc = await PDFDocument.load(sourceBytes, { ignoreEncryption: false });
+  const pages = pdfDoc.getPages();
+  if (!pages.length) {
+    return { bytes: sourceBytes, stamped: false };
+  }
+
+  const italicFont = await pdfDoc.embedFont(StandardFonts.TimesRomanItalic);
+  const regularFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+
+  const safeAdmin = winAnsiSafe(adminName.trim().replace(/\s+/g, ' ') || 'Flyvan Express');
+  const dateOnly = winAnsiSafe(effectiveDateToronto());
+  const timestamp = winAnsiSafe(formatTorontoTimestamp(approvedAtIso));
+
+  const isDriverAgreement =
+    firstPageText.includes('2027 Driver Services Agreement') && firstPageText.includes('Driver legal name:');
+
+  if (isDriverAgreement) {
+    const page = pages[0];
+    if (firstPageText.includes('Flyvan authorized signer:')) {
+      // Legacy / intermediate template with "Flyvan authorized signer: ____ Date: ____" underline
+      let sigSize = 11.5;
+      while (italicFont.widthOfTextAtSize(safeAdmin, sigSize) > 125 && sigSize > 7) {
+        sigSize -= 0.5;
+      }
+      page.drawText(safeAdmin, {
+        x: 168,
+        y: 162.5,
+        size: sigSize,
+        font: italicFont,
+        color: rgb(0.08, 0.08, 0.25),
+      });
+      let dateSize = 9.5;
+      while (regularFont.widthOfTextAtSize(dateOnly, dateSize) > 82 && dateSize > 6.5) {
+        dateSize -= 0.25;
+      }
+      page.drawText(dateOnly, {
+        x: 330,
+        y: 162.5,
+        size: dateSize,
+        font: regularFont,
+        color: rgb(0.08, 0.08, 0.14),
+      });
+    } else {
+      // Signature-free Driver Services Agreement: Box 2 directly below Box 1
+      drawElectronicSignatureBox({
+        page,
+        boxX: 54,
+        boxY: 94,
+        boxW: 504,
+        boxH: 78,
+        leftTitle: 'FLYVAN AUTHORIZED SIGNATURE',
+        rightTitle: 'DATE APPROVED',
+        signerText: safeAdmin,
+        subLeftText: `Authorized Signer: ${safeAdmin} · Flyvan Express`,
+        dateText: dateOnly,
+        subRightText: `${timestamp} (America/Toronto)`,
+        italicFont,
+        regularFont,
+        boldFont,
+      });
+    }
+    return { bytes: await saveCompatPdf(pdfDoc), stamped: true };
+  }
+
+  const lastPageText = allPages[allPages.length - 1] ?? '';
+  if (lastPageText.includes('Flyvan Express - Electronic Signature Execution')) {
+    drawElectronicSignatureBox({
+      page: pages[pages.length - 1],
+      boxX: 54,
+      boxY: 486,
+      boxW: 504,
+      boxH: 82,
+      leftTitle: 'FLYVAN AUTHORIZED SIGNATURE',
+      rightTitle: 'DATE APPROVED',
+      signerText: safeAdmin,
+      subLeftText: `Authorized Signer: ${safeAdmin} · Flyvan Express`,
+      dateText: dateOnly,
+      subRightText: `${timestamp} (America/Toronto)`,
+      italicFont,
+      regularFont,
+      boldFont,
+    });
+    return { bytes: await saveCompatPdf(pdfDoc), stamped: true };
+  }
+
+  return { bytes: sourceBytes, stamped: false };
 }
 
 export async function personalizeContractPdf(
@@ -541,7 +681,30 @@ export async function personalizeContractPdf(
   code: string,
 ): Promise<Uint8Array> {
   const effectiveDate = effectiveDateToronto();
-  const pageText = await extractFirstPageLayoutText(sourceBytes);
+  const pdfProxy = await getDocumentProxy(new Uint8Array(sourceBytes), { verbosity: 0 });
+  let pageText = '';
+  let pageItems: Array<{ str: string; x: number; y: number; width: number }> = [];
+  try {
+    if (pdfProxy.numPages < 1) {
+      throw new Error('An unencrypted PDF with at least one page is required.');
+    }
+    const page1 = await pdfProxy.getPage(1);
+    const content = await page1.getTextContent();
+    const rawItems = content.items as Array<{ str?: string; transform?: number[]; width?: number }>;
+    pageText = groupPageTextLines(rawItems);
+    pageItems = rawItems
+      .filter((it) => typeof it.str === 'string' && Array.isArray(it.transform))
+      .map((it) => ({
+        str: it.str!,
+        x: it.transform![4] ?? 0,
+        y: it.transform![5] ?? 0,
+        width: it.width ?? 0,
+      }));
+  } finally {
+    await pdfProxy.cleanup();
+    await pdfProxy.loadingTask.destroy();
+  }
+
   const pdfDoc = await PDFDocument.load(sourceBytes, { ignoreEncryption: false });
   const pages = pdfDoc.getPages();
   if (!pages.length) {
@@ -563,12 +726,24 @@ export async function personalizeContractPdf(
     }
 
     const baseFontSize = isDriverAgreement ? 10 : 10.5;
-    // [value, clearX, textX, clearWidth, baselineY] — measured directly from template baselines & colon ends
+    const findDynamicField = (
+      label: string,
+      value: string,
+      fallback: [string, number, number, number, number],
+    ): [string, number, number, number, number] => {
+      const item = pageItems.find((it) => it.str.trimStart().startsWith(label));
+      if (!item) return fallback;
+      const labelEndX = item.x + timesFont.widthOfTextAtSize(label, baseFontSize) + 2;
+      const boxW = Math.max(85, item.x + item.width - labelEndX + 6);
+      return [value, labelEndX, labelEndX + 3, boxW, item.y];
+    };
+
+    // [value, clearX, textX, clearWidth, baselineY] — measured dynamically for Driver agreement, fixed for Rental agreement
     const fields: Array<[string, number, number, number, number]> = isDriverAgreement
       ? [
-          [winAnsiSafe(name), 144, 147, 170, 683.75],
-          [winAnsiSafe(code), 370, 373, 92, 683.75],
-          [winAnsiSafe(effectiveDate), 123, 126, 154, 666.45],
+          findDynamicField('Driver legal name:', winAnsiSafe(name), [winAnsiSafe(name), 144, 147, 170, 683.75]),
+          findDynamicField('Driver ID:', winAnsiSafe(code), [winAnsiSafe(code), 370, 373, 92, 683.75]),
+          findDynamicField('Effective date:', winAnsiSafe(effectiveDate), [winAnsiSafe(effectiveDate), 123, 126, 154, 666.45]),
         ]
       : [
           [winAnsiSafe(name), 137, 140, 140, 691.35],

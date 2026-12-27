@@ -357,6 +357,14 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     const driversHtmlBefore = await (await admin.request('/drivers')).text();
     expect(driversHtmlBefore).not.toContain('123456789');
 
+    // Before Approve: Driver Agreement has Driver Box 1 only (no Flyvan Authorized Signature yet)
+    const preApprovePdfRes = await admin.request('/drivers/1/contracts/1/pdf');
+    expect(preApprovePdfRes.status).toBe(200);
+    const preApproveText = await extractFirstPageLayoutText(new Uint8Array(await preApprovePdfRes.arrayBuffer()));
+    expect(preApproveText).toContain('DRIVER ELECTRONIC SIGNATURE');
+    expect(preApproveText).toContain('Printed Name: Alex Sample');
+    expect(preApproveText).not.toContain('FLYVAN AUTHORIZED SIGNATURE');
+
     expect((await admin.request('/drivers/1/approve', { method: 'POST' })).status).toBe(302);
     const countAfter = await admin.request('/api/onboarding-count');
     expect(await countAfter.json()).toMatchObject({ count: 0 });
@@ -381,11 +389,22 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(signedPdfStr).not.toContain('/Type /ObjStm');
     expect(signedPdfStr.endsWith('%%EOF\n')).toBe(true);
 
-    // Verify signed PDF contains the bottom electronic signature stamp + date
+    // After Approve: Driver Agreement has BOTH Driver Box 1 AND Flyvan Box 2 (approving admin name + approval date)
     const signedPdfForText = await admin.request('/drivers/1/contracts/1/pdf');
     const signedText = await extractFirstPageLayoutText(new Uint8Array(await signedPdfForText.arrayBuffer()));
-    expect(signedText).toContain('Electronically signed by Alex Sample');
+    expect(signedText).toContain('DRIVER ELECTRONIC SIGNATURE');
+    expect(signedText).toContain('Printed Name: Alex Sample');
+    expect(signedText).toContain('FLYVAN AUTHORIZED SIGNATURE');
+    expect(signedText).toContain('Authorized Signer: Owner Admin');
+    expect(signedText).toContain('DATE APPROVED');
     expect(signedText).toContain(todayText);
+
+    // Vehicle Rental Agreement stays unchanged (Driver Box only, no Flyvan Approval box)
+    const signedRentalPdfRes = await admin.request('/drivers/1/contracts/2/pdf');
+    expect(signedRentalPdfRes.status).toBe(200);
+    const signedRentalText = await extractFirstPageLayoutText(new Uint8Array(await signedRentalPdfRes.arrayBuffer()));
+    expect(signedRentalText).toContain('DRIVER ELECTRONIC SIGNATURE');
+    expect(signedRentalText).not.toContain('FLYVAN AUTHORIZED SIGNATURE');
 
     const signedPreviewRes = await admin.request('/drivers/1/contracts/1/pdf?preview=1');
     expect(signedPreviewRes.status).toBe(200);
@@ -398,7 +417,8 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(signingRecordHtml).not.toContain('Download Acrobat-Compatible Copy');
     expect(signingRecordHtml).toContain('SHA-256 Verified');
     expect(signingRecordHtml).toContain('KB');
-    expect(signingRecordHtml).toContain('Electronically signed by Alex Sample');
+    expect(signingRecordHtml).toContain('DRIVER ELECTRONIC SIGNATURE');
+    expect(signingRecordHtml).toContain('FLYVAN AUTHORIZED SIGNATURE');
 
     // Resend email button appears once driver has email + signed documents, and surfaces inline alerts inside the driver card
     const driversWithEmailBtn = await (await admin.request('/drivers')).text();
