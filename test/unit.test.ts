@@ -19,7 +19,13 @@ import { sealBytes, sealText, unsealBytes, unsealText } from '../src/lib/crypto'
 import { invoiceMath } from '../src/services/invoices';
 import { extractRoutesWithVisionAI } from '../src/services/ocr';
 import { isEmailConfigured, sendTestEmail } from '../src/services/email';
-import { needsPdfCompatRewrite, rewritePdfClassicXref } from '../src/services/pdf';
+import {
+  extractAllPagesLayoutText,
+  needsPdfCompatRewrite,
+  personalizeContractPdf,
+  rewritePdfClassicXref,
+  stampSignatureOnContractPdf,
+} from '../src/services/pdf';
 
 const KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -254,5 +260,39 @@ describe('Core helpers, crypto, invoice math & Vision OCR parser', () => {
     const missing = await sendTestEmail({ env: {} as Env, to: 'owner@example.com', actorName: 'Owner' });
     expect(missing.sent).toBe(false);
     expect(missing.reason).toContain('RESEND_API_KEY');
+  });
+
+  it('personalizes and signs revised sans-serif Vehicle Rental Agreement without leaving underscores', async () => {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([612, 792]);
+    const helv = await doc.embedFont(StandardFonts.Helvetica);
+    const helvBold = await doc.embedFont(StandardFonts.HelveticaBold);
+    page.drawText('FLYVAN VEHICLE RENTAL AGREEMENT 2027', { x: 151.1, y: 739.2, size: 13, font: helvBold });
+    page.drawText('Driver legal name: ____________________________', { x: 51.8, y: 694.2, size: 9, font: helv });
+    page.drawText('Driver ID: ____________________', { x: 279.8, y: 694.2, size: 9, font: helv });
+    page.drawText('Effective date: ____________________', { x: 51.8, y: 682.7, size: 9, font: helv });
+    page.drawText('Rental van: recorded on each dispatch day', { x: 223.8, y: 682.7, size: 9, font: helv });
+    page.drawText('7. Records and signature. services agreement.', { x: 51.8, y: 273.8, size: 9, font: helv });
+
+    const src = new Uint8Array(await doc.save({ useObjectStreams: false }));
+    const personalized = await personalizeContractPdf(src, 'Aneesh Krishnakumar', 'DRV-4012');
+    const signed = await stampSignatureOnContractPdf(personalized, 'Aneesh Krishnakumar', '2026-12-28T02:25:00.000Z');
+    const pages = await extractAllPagesLayoutText(signed);
+    expect(pages).toHaveLength(1);
+    expect(pages[0]).toContain('Aneesh Krishnakumar');
+    expect(pages[0]).toContain('DRV-4012');
+    expect(pages[0]).toContain('DRIVER ELECTRONIC SIGNATURE');
+    expect(pages[0]).toContain('Printed Name: Aneesh Krishnakumar');
+
+    const { getDocumentProxy } = await import('unpdf');
+    const proxy = await getDocumentProxy(new Uint8Array(signed));
+    const p1 = await proxy.getPage(1);
+    const tc = await p1.getTextContent();
+    const placedName = (tc.items as Array<{ str?: string; transform?: number[] }>).find((i) => i.str === 'Aneesh Krishnakumar');
+    const placedCode = (tc.items as Array<{ str?: string; transform?: number[] }>).find((i) => i.str === 'DRV-4012');
+    expect(Math.round((placedName?.transform?.[5] ?? 0) * 10) / 10).toBe(694.2);
+    expect(Math.round((placedCode?.transform?.[5] ?? 0) * 10) / 10).toBe(694.2);
+    expect(placedName?.transform?.[4] ?? 0).toBeGreaterThan(125);
+    expect(placedCode?.transform?.[4] ?? 0).toBeGreaterThan(318);
   });
 });

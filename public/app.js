@@ -468,6 +468,111 @@
     }
   }
 
+  // Live auto-save & cross-station Yes disabling on /availability
+  const availCells = Array.from(document.querySelectorAll('select[data-avail-cell]'));
+  for (const sel of availCells) {
+    sel.dataset.prevValue = sel.value;
+    sel.addEventListener('change', async () => {
+      const driverId = sel.getAttribute('data-driver-id') || '';
+      const station = sel.getAttribute('data-station') || '';
+      const day = sel.getAttribute('data-day') || '';
+      const prevVal = sel.dataset.prevValue || 'Unconfirmed';
+      const nextVal = sel.value;
+      const statusEl = document.querySelector(`[data-avail-save-status="${station}"]`);
+      const errEl = document.querySelector(`[data-avail-station-error="${station}"]`);
+      if (errEl) {
+        errEl.textContent = '';
+        errEl.classList.add('hidden');
+      }
+      if (statusEl) statusEl.textContent = 'Saving...';
+      sel.disabled = true;
+
+      const fd = new FormData();
+      fd.set('mode', 'cell');
+      fd.set('station', station);
+      fd.set('driver_id', driverId);
+      fd.set('date', day);
+      fd.set('availability', nextVal);
+
+      try {
+        const res = await fetch('/availability', {
+          method: 'POST',
+          headers: { 'X-Flyvan-Async': '1' },
+          body: fd,
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok) {
+          sel.value = prevVal;
+          if (statusEl) statusEl.textContent = '';
+          if (errEl) {
+            errEl.textContent = data?.error || 'Could not save availability.';
+            errEl.classList.remove('hidden');
+          }
+          return;
+        }
+        sel.dataset.prevValue = data.status;
+        if (statusEl) statusEl.textContent = 'Saved';
+
+        const totalEl = document.querySelector(`[data-avail-day-total="${station}|${day}"]`);
+        if (totalEl) totalEl.textContent = `${data.dayTotal} yes`;
+
+        const row = sel.closest('tr[data-avail-row]');
+        if (row) {
+          const rowSelects = Array.from(row.querySelectorAll('select[data-avail-cell]'));
+          row.setAttribute('data-unconfirmed', rowSelects.some((s) => s.value === 'Unconfirmed') ? '1' : '0');
+          if (sel.getAttribute('data-is-tomorrow') === '1') {
+            row.setAttribute('data-tomorrow', data.status === 'Available' ? '1' : '0');
+          }
+        }
+
+        // Sync other station's cell on the same page (Admin All Stations view)
+        for (const other of availCells) {
+          if (other === sel) continue;
+          if (other.getAttribute('data-driver-id') !== driverId || other.getAttribute('data-day') !== day) continue;
+          const yesOpt = other.querySelector('option[value="Available"]');
+          const badge = other.parentElement?.querySelector('[data-avail-conflict-badge]');
+          if (data.status === 'Available') {
+            if (yesOpt && other.value !== 'Available') yesOpt.disabled = true;
+            if (badge) {
+              badge.textContent = `@${station}`;
+              badge.classList.remove('hidden');
+            }
+          } else if (other.getAttribute('data-has-route-other') !== station) {
+            if (yesOpt) yesOpt.disabled = false;
+            if (badge) {
+              badge.textContent = '';
+              badge.classList.add('hidden');
+            }
+          }
+        }
+
+        if (data.tomorrowUpdate) {
+          const drvBox = document.getElementById('whatsapp-avail-summary');
+          if (drvBox && 'value' in drvBox) drvBox.value = data.tomorrowUpdate.summary;
+          const fltBox = document.getElementById('whatsapp-fleet-avail-summary');
+          if (fltBox && 'value' in fltBox) fltBox.value = data.tomorrowUpdate.fleetSummary;
+          for (const [stName, count] of Object.entries(data.tomorrowUpdate.driverCounts || {})) {
+            const valEl = document.querySelector(`[data-avail-tomorrow-driver-stat="${stName}"] .text-2xl`);
+            if (valEl) valEl.textContent = String(count);
+          }
+          for (const [stName, count] of Object.entries(data.tomorrowUpdate.fleetCounts || {})) {
+            const valEl = document.querySelector(`[data-avail-tomorrow-fleet-stat="${stName}"] .text-2xl`);
+            if (valEl) valEl.textContent = String(count);
+          }
+        }
+      } catch {
+        sel.value = prevVal;
+        if (statusEl) statusEl.textContent = '';
+        if (errEl) {
+          errEl.textContent = 'Network error. Please try again.';
+          errEl.classList.remove('hidden');
+        }
+      } finally {
+        sel.disabled = false;
+      }
+    });
+  }
+
   // Live driver search, quick filter chips, header sorting, expand toggle & inline Status/Insurance auto-save on /drivers
   const driverList = document.querySelector('[data-driver-list]');
   const driverRows = Array.from(document.querySelectorAll('[data-driver-row]'));

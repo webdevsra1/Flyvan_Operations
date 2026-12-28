@@ -36,6 +36,115 @@ interface AvailabilityRow {
   status: string;
 }
 
+interface TomorrowSummaryPayload {
+  summary: string;
+  fleetSummary: string;
+  driverCounts: Record<string, number>;
+  fleetCounts: Record<string, number>;
+}
+
+async function loadTomorrowAvailabilitySummaries(
+  db: D1Database,
+  tomorrow: string,
+  summaryStations: Station[],
+): Promise<TomorrowSummaryPayload> {
+  const singleStation = summaryStations.length === 1 ? summaryStations[0] : null;
+  const [tomorrowAvailRes, tomorrowFleetRes, tomorrowOwnedFleetRes] = await db.batch([
+    singleStation
+      ? db
+          .prepare(
+            `SELECT a.station, d.name
+             FROM availability a
+             JOIN drivers d ON d.id = a.driver_id
+             WHERE a.day = ? AND a.station = ? AND a.status = 'Available' AND d.status = 'Active'
+             ORDER BY d.name`,
+          )
+          .bind(tomorrow, singleStation)
+      : db
+          .prepare(
+            `SELECT a.station, d.name
+             FROM availability a
+             JOIN drivers d ON d.id = a.driver_id
+             WHERE a.day = ? AND a.status = 'Available' AND d.status = 'Active'
+             ORDER BY d.name`,
+          )
+          .bind(tomorrow),
+    singleStation
+      ? db
+          .prepare(
+            `SELECT station, name
+             FROM fleet
+             WHERE active = 1 AND available = 1 AND station = ?
+             ORDER BY name`,
+          )
+          .bind(singleStation)
+      : db
+          .prepare(
+            `SELECT station, name
+             FROM fleet
+             WHERE active = 1 AND available = 1
+             ORDER BY name`,
+          ),
+    singleStation
+      ? db
+          .prepare(
+            `SELECT d.station, COALESCE(dv.van_name, d.name || ' Own Van') AS name
+             FROM driver_vehicles dv
+             JOIN drivers d ON d.id = dv.driver_id
+             LEFT JOIN availability a ON a.driver_id = d.id AND a.day = ?
+             LEFT JOIN driver_van_overrides o ON o.driver_id = d.id AND o.day = ?
+             WHERE dv.stage = 'approved'
+               AND dv.choice = 'own'
+               AND d.status = 'Active'
+               AND d.station = ?
+               AND (o.status = 'Available' OR (o.status IS NULL AND a.status = 'Available'))
+             ORDER BY name`,
+          )
+          .bind(tomorrow, tomorrow, singleStation)
+      : db
+          .prepare(
+            `SELECT d.station, COALESCE(dv.van_name, d.name || ' Own Van') AS name
+             FROM driver_vehicles dv
+             JOIN drivers d ON d.id = dv.driver_id
+             LEFT JOIN availability a ON a.driver_id = d.id AND a.day = ?
+             LEFT JOIN driver_van_overrides o ON o.driver_id = d.id AND o.day = ?
+             WHERE dv.stage = 'approved'
+               AND dv.choice = 'own'
+               AND d.status = 'Active'
+               AND (o.status = 'Available' OR (o.status IS NULL AND a.status = 'Available'))
+             ORDER BY name`,
+          )
+          .bind(tomorrow, tomorrow),
+  ]);
+
+  const tomorrowAvailable = tomorrowAvailRes.results as { station: Station; name: string }[];
+  const tomorrowFleetRows = [
+    ...(tomorrowFleetRes.results as { station: Station; name: string }[]),
+    ...(tomorrowOwnedFleetRes.results as { station: Station; name: string }[]),
+  ].sort((a, b) => a.name.localeCompare(b.name));
+
+  const driverCounts: Record<string, number> = {};
+  const fleetCounts: Record<string, number> = {};
+  const summary = [
+    `Flyvan Driver Availability · ${tomorrow}`,
+    ...summaryStations.map((st) => {
+      const names = tomorrowAvailable.filter((d) => d.station === st).map((d) => `• ${d.name}`);
+      driverCounts[st] = names.length;
+      return `${st} (${names.length} available)\n${names.join('\n')}`;
+    }),
+  ].join('\n\n');
+  const fleetSummary = [
+    `Flyvan Fleet Availability · ${tomorrow}`,
+    ...summaryStations.map((st) => {
+      const names = tomorrowFleetRows.filter((v) => v.station === st).map((v) => `• ${v.name}`);
+      fleetCounts[st] = names.length;
+      return `${st} (${names.length} available)\n${names.join('\n')}`;
+    }),
+  ].join('\n\n');
+
+  return { summary, fleetSummary, driverCounts, fleetCounts };
+}
+
 availabilityRoutes.get('/availability', async (c) => {
   const user = c.get('user');
   if (!user) return c.redirect('/login');
@@ -64,75 +173,20 @@ availabilityRoutes.get('/availability', async (c) => {
       ? `/availability?day=${targetDay}&station=${encodeURIComponent(st)}`
       : `/availability?day=${targetDay}`;
 
-  const [tomorrowAvailRes, tomorrowFleetRes, tomorrowOwnedFleetRes, savedRes, assignedWeekRes, activeDriversRes] = await c.env.DB.batch([
-    user.isAdmin
-      ? c.env.DB.prepare(
-          `SELECT a.station, d.name
-           FROM availability a
-           JOIN drivers d ON d.id = a.driver_id
-           WHERE a.day = ? AND a.status = 'Available' AND d.status = 'Active'
-           ORDER BY d.name`,
-        ).bind(tomorrow)
-      : c.env.DB.prepare(
-          `SELECT a.station, d.name
-           FROM availability a
-           JOIN drivers d ON d.id = a.driver_id
-           WHERE a.day = ? AND a.station = ? AND a.status = 'Available' AND d.status = 'Active'
-           ORDER BY d.name`,
-        ).bind(tomorrow, user.station),
-    user.isAdmin
-      ? c.env.DB.prepare(
-          `SELECT station, name
-           FROM fleet
-           WHERE active = 1 AND available = 1
-           ORDER BY name`,
-        )
-      : c.env.DB.prepare(
-          `SELECT station, name
-           FROM fleet
-           WHERE active = 1 AND available = 1 AND station = ?
-           ORDER BY name`,
-        ).bind(user.station),
-    user.isAdmin
-      ? c.env.DB.prepare(
-          `SELECT d.station, COALESCE(dv.van_name, d.name || ' Own Van') AS name
-           FROM driver_vehicles dv
-           JOIN drivers d ON d.id = dv.driver_id
-           LEFT JOIN availability a ON a.driver_id = d.id AND a.day = ?
-           LEFT JOIN driver_van_overrides o ON o.driver_id = d.id AND o.day = ?
-           WHERE dv.stage = 'approved'
-             AND dv.choice = 'own'
-             AND d.status = 'Active'
-             AND (o.status = 'Available' OR (o.status IS NULL AND a.status = 'Available'))
-           ORDER BY name`,
-        ).bind(tomorrow, tomorrow)
-      : c.env.DB.prepare(
-          `SELECT d.station, COALESCE(dv.van_name, d.name || ' Own Van') AS name
-           FROM driver_vehicles dv
-           JOIN drivers d ON d.id = dv.driver_id
-           LEFT JOIN availability a ON a.driver_id = d.id AND a.day = ?
-           LEFT JOIN driver_van_overrides o ON o.driver_id = d.id AND o.day = ?
-           WHERE dv.stage = 'approved'
-             AND dv.choice = 'own'
-             AND d.status = 'Active'
-             AND d.station = ?
-             AND (o.status = 'Available' OR (o.status IS NULL AND a.status = 'Available'))
-           ORDER BY name`,
-        ).bind(tomorrow, tomorrow, user.station),
-    c.env.DB.prepare(
-      'SELECT day, station, driver_id, status FROM availability WHERE day BETWEEN ? AND ? ORDER BY day, station',
-    ).bind(days[0], days[6]),
-    c.env.DB.prepare(
-      'SELECT day, station, driver_id, route FROM routes WHERE day BETWEEN ? AND ?',
-    ).bind(days[0], days[6]),
-    c.env.DB.prepare("SELECT id, name, station FROM drivers WHERE status = 'Active' ORDER BY name"),
+  const [tomorrowPayload, weekQueries] = await Promise.all([
+    loadTomorrowAvailabilitySummaries(c.env.DB, tomorrow, summaryStations),
+    c.env.DB.batch([
+      c.env.DB.prepare(
+        'SELECT day, station, driver_id, status FROM availability WHERE day BETWEEN ? AND ? ORDER BY day, station',
+      ).bind(days[0], days[6]),
+      c.env.DB.prepare(
+        'SELECT day, station, driver_id, route FROM routes WHERE day BETWEEN ? AND ?',
+      ).bind(days[0], days[6]),
+      c.env.DB.prepare("SELECT id, name, station FROM drivers WHERE status = 'Active' ORDER BY name"),
+    ]),
   ]);
 
-  const tomorrowAvailable = tomorrowAvailRes.results as { station: Station; name: string }[];
-  const tomorrowFleetRows = [
-    ...(tomorrowFleetRes.results as { station: Station; name: string }[]),
-    ...(tomorrowOwnedFleetRes.results as { station: Station; name: string }[]),
-  ].sort((a, b) => a.name.localeCompare(b.name));
+  const [savedRes, assignedWeekRes, activeDriversRes] = weekQueries;
   const drivers = activeDriversRes.results as ActiveDriverRow[];
   const saved = savedRes.results as AvailabilityRow[];
   const assignedWeekRows = assignedWeekRes.results as { day: string; station: Station; driver_id: number; route: string }[];
@@ -154,20 +208,7 @@ availabilityRoutes.get('/availability', async (c) => {
     assignedByKey.set(`${r.driver_id}|${r.station}|${r.day}`, r.route);
   }
 
-  const summary = [
-    `Flyvan Driver Availability · ${tomorrow}`,
-    ...summaryStations.map((st) => {
-      const names = tomorrowAvailable.filter((d) => d.station === st).map((d) => `• ${d.name}`);
-      return `${st} (${names.length} available)\n${names.join('\n')}`;
-    }),
-  ].join('\n\n');
-  const fleetSummary = [
-    `Flyvan Fleet Availability · ${tomorrow}`,
-    ...summaryStations.map((st) => {
-      const names = tomorrowFleetRows.filter((v) => v.station === st).map((v) => `• ${v.name}`);
-      return `${st} (${names.length} available)\n${names.join('\n')}`;
-    }),
-  ].join('\n\n');
+  const { summary, fleetSummary, driverCounts, fleetCounts } = tomorrowPayload;
   const summaryRows = Math.max(
     6,
     Math.min(18, Math.max(summary.split('\n').length, fleetSummary.split('\n').length) + 1),
@@ -196,12 +237,14 @@ availabilityRoutes.get('/availability', async (c) => {
             </div>
             <div class="grid gap-3 sm:grid-cols-2">
               {summaryStations.map((st) => (
-                <StatCard
-                  label={st}
-                  value={tomorrowAvailable.filter((d) => d.station === st).length}
-                  hint="Drivers available"
-                  tone="brand"
-                />
+                <div data-avail-tomorrow-driver-stat={st}>
+                  <StatCard
+                    label={st}
+                    value={driverCounts[st] ?? 0}
+                    hint="Drivers available"
+                    tone="brand"
+                  />
+                </div>
               ))}
             </div>
             <div class="space-y-2">
@@ -221,12 +264,14 @@ availabilityRoutes.get('/availability', async (c) => {
             </div>
             <div class="grid gap-3 sm:grid-cols-2">
               {summaryStations.map((st) => (
-                <StatCard
-                  label={st}
-                  value={tomorrowFleetRows.filter((v) => v.station === st).length}
-                  hint="Vans available"
-                  tone="success"
-                />
+                <div data-avail-tomorrow-fleet-stat={st}>
+                  <StatCard
+                    label={st}
+                    value={fleetCounts[st] ?? 0}
+                    hint="Vans available"
+                    tone="success"
+                  />
+                </div>
               ))}
             </div>
             <div class="space-y-2">
@@ -244,7 +289,7 @@ availabilityRoutes.get('/availability', async (c) => {
 
       <Card
         title={`Week: ${days[0]} to ${days[6]}`}
-        subtitle="Scan the full week in one compact table, filter to find a specific driver, and click Save All."
+        subtitle="Changes save automatically as you select each cell. Drivers already marked Yes at the other station have Yes disabled."
         actions={
           <div class="flex flex-wrap gap-2">
             <SecondaryButton label="Previous Week" href={weekHref(offsetDay(start, -7))} />
@@ -337,19 +382,19 @@ availabilityRoutes.get('/availability', async (c) => {
             }
 
             return (
-              <form method="post" action="/availability" class="space-y-3">
-                <input type="hidden" name="mode" value="batch" />
-                <input type="hidden" name="station" value={st} />
-                <input type="hidden" name="week" value={start} />
-                <input type="hidden" name="driver_ids" value={stationDrivers.map((d) => d.id).join(',')} />
-
+              <div data-avail-station={st} class="space-y-3">
                 <div class="flex flex-wrap items-center justify-between gap-3">
                   <div class="flex flex-wrap items-center gap-2">
                     <h3 class="text-base font-bold text-slate-900">{st}</h3>
                     <Badge text={`${stationDrivers.length} driver${stationDrivers.length === 1 ? '' : 's'}`} tone="slate" />
+                    <span data-avail-save-status={st} role="status" class="text-xs font-semibold text-emerald-700" />
                   </div>
-                  <PrimaryButton label={`Save All (${st})`} className="!h-9 !px-3.5 !text-xs" />
                 </div>
+                <div
+                  data-avail-station-error={st}
+                  role="alert"
+                  class="hidden rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700"
+                />
 
                 <div data-table-wrap class="overflow-x-auto rounded-xl border border-slate-200">
                   <table data-sort-table="1" class="min-w-[820px] w-full divide-y divide-slate-200 text-left text-sm">
@@ -377,7 +422,9 @@ availabilityRoutes.get('/availability', async (c) => {
                             <th scope="col" class={`whitespace-nowrap px-2 py-2.5 text-center font-semibold ${thCls}`}>
                               <div class="flex flex-col items-center gap-0.5">
                                 <span class="text-[11px] uppercase tracking-wide">{shortDayLabel(d)}</span>
-                                <span class="text-xs font-extrabold text-brand-700">{dayTotals[i]} yes</span>
+                                <span data-avail-day-total={`${st}|${d}`} class="text-xs font-extrabold text-brand-700">
+                                  {dayTotals[i]} yes
+                                </span>
                                 {isTomorrow && (
                                   <span class="rounded-full bg-brand-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-brand-700">
                                     Tomorrow
@@ -427,9 +474,10 @@ availabilityRoutes.get('/availability', async (c) => {
                                   (statusByKey.get(`${drv.id}|${other}|${d}`) === 'Available' ||
                                     assignedByKey.has(`${drv.id}|${other}|${d}`)),
                               );
-                              const otherRoute = otherBookedStation
-                                ? assignedByKey.get(`${drv.id}|${otherBookedStation}|${d}`)
-                                : undefined;
+                              const otherHasRoute = Boolean(
+                                otherBookedStation && assignedByKey.has(`${drv.id}|${otherBookedStation}|${d}`),
+                              );
+                              const disableYes = Boolean(otherBookedStation && current !== 'Available');
                               const tdCls = isTomorrow
                                 ? 'bg-brand-50/40'
                                 : isToday
@@ -438,19 +486,35 @@ availabilityRoutes.get('/availability', async (c) => {
 
                               return (
                                 <td class={`min-w-[92px] px-2 py-2 align-middle ${tdCls}`}>
-                                  <select name={`${drv.id}_${d}`} aria-label={`${drv.name} ${shortDayLabel(d)}`} class="control-sm">
+                                  <select
+                                    name={`${drv.id}_${d}`}
+                                    aria-label={`${drv.name} ${shortDayLabel(d)}`}
+                                    data-avail-cell
+                                    data-driver-id={String(drv.id)}
+                                    data-station={st}
+                                    data-day={d}
+                                    data-is-tomorrow={isTomorrow ? '1' : '0'}
+                                    data-has-route-other={otherHasRoute && otherBookedStation ? otherBookedStation : ''}
+                                    class="control-sm"
+                                  >
                                     {AVAILABILITY_CHOICES.map(([val, text]) => (
-                                      <option value={val} selected={current === val}>
+                                      <option
+                                        value={val}
+                                        selected={current === val}
+                                        disabled={val === 'Available' && disableYes}
+                                      >
                                         {text}
                                       </option>
                                     ))}
                                   </select>
-                                  {otherBookedStation && (
-                                    <span class="mt-1 block text-center text-[10px] font-semibold leading-tight text-amber-700">
-                                      @{otherBookedStation}
-                                      {otherRoute ? ` (${routeDisplayNumber(otherRoute)})` : ''}
-                                    </span>
-                                  )}
+                                  <span
+                                    data-avail-conflict-badge
+                                    class={`mt-1 block text-center text-[10px] font-semibold leading-tight text-amber-700 ${
+                                      otherBookedStation ? '' : 'hidden'
+                                    }`}
+                                  >
+                                    {otherBookedStation ? `@${otherBookedStation}` : ''}
+                                  </span>
                                 </td>
                               );
                             })}
@@ -460,17 +524,18 @@ availabilityRoutes.get('/availability', async (c) => {
                     </tbody>
                   </table>
                 </div>
-              </form>
+              </div>
             );
           })}
         </div>
       </Card>
 
       <Card
-        title="Quick Single-Day Update"
-        subtitle="Override a driver's schedule for one day — including pulling a driver from the other station. Marking a driver Available here automatically sets them Unavailable at the other station on that date."
+        title="Pull Driver from Other Station"
+        subtitle="Bring a driver from the other station for one day. Marks them Available here and Unavailable at their home station for that date."
       >
-        <form method="post" action="/availability" class="grid items-end gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <form method="post" action="/availability" class="grid items-end gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <input type="hidden" name="availability" value="Available" />
           <Field label="Date" required>
             <select name="date">
               {days.map((d) => (
@@ -480,31 +545,27 @@ availabilityRoutes.get('/availability', async (c) => {
               ))}
             </select>
           </Field>
-          <Field label="Station" required>
+          <Field label="Pull To Station" required>
             <select name="station">
               {summaryStations.map((s) => (
                 <option value={s}>{s}</option>
               ))}
             </select>
           </Field>
-          <Field label="Driver" required className="sm:col-span-2">
+          <Field label="Driver (from Other Station)" required className="sm:col-span-2">
             <select name="driver_id">
-              {drivers.map((d) => (
+              {(summaryStations.length === 1
+                ? drivers.filter((d) => d.station !== summaryStations[0])
+                : drivers
+              ).map((d) => (
                 <option value={String(d.id)}>
                   {d.name} · {d.station}
                 </option>
               ))}
             </select>
           </Field>
-          <Field label="Status" required>
-            <select name="availability">
-              {AVAILABILITY_CHOICES.map(([val, text]) => (
-                <option value={val}>{text}</option>
-              ))}
-            </select>
-          </Field>
-          <div class="flex justify-end sm:col-span-2 lg:col-span-5">
-            <PrimaryButton label="Save Day" className="w-full sm:w-auto" />
+          <div class="flex justify-end sm:col-span-2 lg:col-span-4">
+            <PrimaryButton label="Add to Station" className="w-full sm:w-auto" />
           </div>
         </form>
       </Card>
@@ -515,17 +576,117 @@ availabilityRoutes.get('/availability', async (c) => {
 availabilityRoutes.post('/availability', async (c) => {
   const user = c.get('user');
   if (!user) return c.redirect('/login');
+  const isAsync = c.req.header('X-Flyvan-Async') === '1';
 
   const body = await c.req.parseBody();
   const station = String(body.station ?? '') as Station;
   const driverId = Number(body.driver_id);
 
   if (!STATIONS.includes(station) || !stationAllowed(user, station)) {
+    if (isAsync) return c.json({ ok: false, error: 'Access restricted to your station.' }, 403);
     return c.redirect('/availability?error=' + encodeURIComponent('Access restricted to your station.'));
   }
 
   const now = new Date().toISOString();
   const mode = String(body.mode ?? '');
+
+  // Live single-cell auto-save ("Yes" / "No" / "—")
+  if (mode === 'cell') {
+    const cellDate = String(body.date ?? '');
+    const cellStatus = String(body.availability ?? '');
+    if (!validDay(cellDate) || !AVAILABILITY_STATUSES.includes(cellStatus as (typeof AVAILABILITY_STATUSES)[number])) {
+      return c.json({ ok: false, error: 'Invalid date or availability selection.' }, 400);
+    }
+    const activeDriver = await c.env.DB.prepare(
+      "SELECT id, name, station FROM drivers WHERE id = ? AND status = 'Active'",
+    )
+      .bind(driverId)
+      .first<ActiveDriverRow>();
+    if (!activeDriver) {
+      return c.json({ ok: false, error: 'Driver is not active.' }, 404);
+    }
+    if (activeDriver.station !== station) {
+      const hasSavedAtStation = await c.env.DB.prepare(
+        'SELECT 1 FROM availability WHERE driver_id = ? AND station = ? LIMIT 1',
+      )
+        .bind(driverId, station)
+        .first();
+      if (!hasSavedAtStation) {
+        return c.json({ ok: false, error: 'Use Pull Driver from Other Station to add this driver first.' }, 400);
+      }
+    }
+
+    if (cellStatus === 'Available') {
+      const [otherRouteRes, otherAvailRes] = await c.env.DB.batch([
+        c.env.DB.prepare('SELECT station FROM routes WHERE day = ? AND driver_id = ? AND station != ? LIMIT 1').bind(
+          cellDate,
+          driverId,
+          station,
+        ),
+        c.env.DB.prepare(
+          "SELECT station FROM availability WHERE day = ? AND driver_id = ? AND station != ? AND status = 'Available' LIMIT 1",
+        ).bind(cellDate, driverId, station),
+      ]);
+      const otherRoute = otherRouteRes.results[0] as { station: Station } | undefined;
+      if (otherRoute) {
+        return c.json(
+          {
+            ok: false,
+            error: `${activeDriver.name} is already assigned a route at ${otherRoute.station} on ${cellDate}.`,
+          },
+          409,
+        );
+      }
+      const otherAvail = otherAvailRes.results[0] as { station: Station } | undefined;
+      if (otherAvail) {
+        return c.json(
+          {
+            ok: false,
+            error: `${activeDriver.name} is already marked Available at ${otherAvail.station} on ${cellDate}. Use Pull Driver from Other Station to move them.`,
+          },
+          409,
+        );
+      }
+    }
+
+    await c.env.DB.prepare(
+      `INSERT INTO availability (day, station, driver_id, status, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(day, station, driver_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
+    )
+      .bind(cellDate, station, driverId, cellStatus, now)
+      .run();
+
+    const dayTotalRow = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS n
+       FROM availability a
+       JOIN drivers d ON d.id = a.driver_id
+       WHERE a.day = ? AND a.station = ? AND a.status = 'Available' AND d.status = 'Active'`,
+    )
+      .bind(cellDate, station)
+      .first<{ n: number }>();
+
+    const tomorrow = offsetDay(dayNow(), 1);
+    const tomorrowUpdate =
+      cellDate === tomorrow
+        ? await loadTomorrowAvailabilitySummaries(
+            c.env.DB,
+            tomorrow,
+            user.isAdmin ? [...STATIONS] : [user.station!],
+          )
+        : null;
+
+    return c.json({
+      ok: true,
+      driverId,
+      station,
+      date: cellDate,
+      status: cellStatus,
+      dayTotal: Number(dayTotalRow?.n ?? 0),
+      tomorrow,
+      tomorrowUpdate,
+    });
+  }
 
   // Compact table batch save ("Save All")
   if (mode === 'batch') {

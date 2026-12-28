@@ -918,15 +918,18 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     const pembAvailHtml = await (await sup.request(`/availability?day=${weekMon}`)).text();
     expect(pembAvailHtml).toContain('from Ottawa');
     expect(pembAvailHtml).toContain('@Ottawa');
+    expect(pembAvailHtml).not.toContain('@Ottawa (');
     expect(pembAvailHtml).toContain('data-avail-search');
-    expect(pembAvailHtml).toContain('Save All (Pembroke)');
+    expect(pembAvailHtml).toContain('data-avail-station="Pembroke"');
+    expect(pembAvailHtml).toContain('Pull Driver from Other Station');
+    expect(pembAvailHtml).toContain('disabled=""');
 
     // Admin station tab filter hides the other station section
     const ottawaOnlyAvail = await (await admin.request(`/availability?day=${weekMon}&station=Ottawa`)).text();
-    expect(ottawaOnlyAvail).toContain('Save All (Ottawa)');
-    expect(ottawaOnlyAvail).not.toContain('Save All (Pembroke)');
+    expect(ottawaOnlyAvail).toContain('data-avail-station="Ottawa"');
+    expect(ottawaOnlyAvail).not.toContain('data-avail-station="Pembroke"');
 
-    // Compact table batch save ("Save All") enforces conflict checks too
+    // Compact table batch save ("Save All") still enforces conflict checks on POST
     const batchConflict = await admin.request('/availability', {
       method: 'POST',
       form: {
@@ -938,6 +941,35 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
       },
     });
     expect(decodeURIComponent(batchConflict.headers.get('location') ?? '')).toContain('already marked Available at Pembroke');
+
+    // Live cell auto-save (mode=cell) rejects conflicting Yes (409) and saves non-conflicting day (200)
+    const thu = offsetDay(weekMon, 3);
+    const cellConflict = await admin.request('/availability', {
+      method: 'POST',
+      headers: { 'X-Flyvan-Async': '1' },
+      form: {
+        mode: 'cell',
+        station: 'Ottawa',
+        driver_id: '1',
+        date: tue,
+        availability: 'Available',
+      },
+    });
+    expect(cellConflict.status).toBe(409);
+
+    const cellOk = await admin.request('/availability', {
+      method: 'POST',
+      headers: { 'X-Flyvan-Async': '1' },
+      form: {
+        mode: 'cell',
+        station: 'Ottawa',
+        driver_id: '1',
+        date: thu,
+        availability: 'Available',
+      },
+    });
+    expect(cellOk.status).toBe(200);
+    expect(await cellOk.json()).toMatchObject({ ok: true, driverId: 1, station: 'Ottawa', status: 'Available' });
 
     // Pembroke supervisor can now assign a Tuesday route in Pembroke to driver 1 (after confirming Mon)
     await sup.request('/dispatch/confirm', {
@@ -958,6 +990,11 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
       },
     });
     expect(decodeURIComponent(crossAssign.headers.get('location') ?? '')).toContain('Saved route PEMB2210');
+
+    // @Pembroke badge on Ottawa's table must NOT include "(2210)" route number
+    const ottawaAfterRouteAvail = await (await admin.request(`/availability?day=${weekMon}&station=Ottawa`)).text();
+    expect(ottawaAfterRouteAvail).toContain('@Pembroke');
+    expect(ottawaAfterRouteAvail).not.toContain('@Pembroke (');
 
     // Attempting to override driver 1 back to Ottawa on Tuesday while assigned PEMB2210 is blocked
     const blockedMove = await admin.request('/availability', {

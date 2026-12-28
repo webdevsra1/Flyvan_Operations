@@ -519,10 +519,11 @@ export async function stampSignatureOnContractPdf(
       });
     }
   } else if (isRentalAgreement) {
+    const hasLegacyRentalSigText = pageText.includes('Flyvan accepts each rental');
     drawElectronicSignatureBox({
       page: pages[0],
       boxX: 52,
-      boxY: 136,
+      boxY: hasLegacyRentalSigText ? 136 : 186,
       boxW: 508,
       boxH: 78,
       leftTitle: 'DRIVER ELECTRONIC SIGNATURE',
@@ -683,14 +684,15 @@ export async function personalizeContractPdf(
   const effectiveDate = effectiveDateToronto();
   const pdfProxy = await getDocumentProxy(new Uint8Array(sourceBytes), { verbosity: 0 });
   let pageText = '';
-  let pageItems: Array<{ str: string; x: number; y: number; width: number }> = [];
+  let pageItems: Array<{ str: string; x: number; y: number; width: number; height: number; sansSerif: boolean }> = [];
   try {
     if (pdfProxy.numPages < 1) {
       throw new Error('An unencrypted PDF with at least one page is required.');
     }
     const page1 = await pdfProxy.getPage(1);
     const content = await page1.getTextContent();
-    const rawItems = content.items as Array<{ str?: string; transform?: number[]; width?: number }>;
+    const rawItems = content.items as Array<{ str?: string; transform?: number[]; width?: number; height?: number; fontName?: string }>;
+    const styles = (content.styles ?? {}) as Record<string, { fontFamily?: string }>;
     pageText = groupPageTextLines(rawItems);
     pageItems = rawItems
       .filter((it) => typeof it.str === 'string' && Array.isArray(it.transform))
@@ -699,6 +701,8 @@ export async function personalizeContractPdf(
         x: it.transform![4] ?? 0,
         y: it.transform![5] ?? 0,
         width: it.width ?? 0,
+        height: it.height ?? 0,
+        sansSerif: styles[it.fontName ?? '']?.fontFamily === 'sans-serif',
       }));
   } finally {
     await pdfProxy.cleanup();
@@ -714,6 +718,7 @@ export async function personalizeContractPdf(
   const firstPage = pages[0];
   const { width, height } = firstPage.getSize();
   const timesFont = await pdfDoc.embedFont(StandardFonts.TimesRoman);
+  const helveticaFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
 
   const isDriverAgreement =
     pageText.includes('2027 Driver Services Agreement') && pageText.includes('Driver legal name:');
@@ -729,48 +734,51 @@ export async function personalizeContractPdf(
     const findDynamicField = (
       label: string,
       value: string,
-      fallback: [string, number, number, number, number],
-    ): [string, number, number, number, number] => {
+      fallback: [string, number, number, number, number, number, boolean],
+    ): [string, number, number, number, number, number, boolean] => {
       const item = pageItems.find((it) => it.str.trimStart().startsWith(label));
       if (!item) return fallback;
-      const labelEndX = item.x + timesFont.widthOfTextAtSize(label, baseFontSize) + 2;
+      const fieldSize = item.height >= 8 && item.height <= 13 ? item.height : baseFontSize;
+      const measureFont = item.sansSerif ? helveticaFont : timesFont;
+      const labelEndX = item.x + measureFont.widthOfTextAtSize(label, fieldSize) + 2;
       const boxW = Math.max(85, item.x + item.width - labelEndX + 6);
-      return [value, labelEndX, labelEndX + 3, boxW, item.y];
+      return [value, labelEndX, labelEndX + 3, boxW, item.y, fieldSize, item.sansSerif];
     };
 
-    // [value, clearX, textX, clearWidth, baselineY] — measured dynamically for Driver agreement, fixed for Rental agreement
-    const fields: Array<[string, number, number, number, number]> = isDriverAgreement
+    // [value, clearX, textX, clearWidth, baselineY, fontSize, sansSerif]
+    const fields: Array<[string, number, number, number, number, number, boolean]> = isDriverAgreement
       ? [
-          findDynamicField('Driver legal name:', winAnsiSafe(name), [winAnsiSafe(name), 144, 147, 170, 683.75]),
-          findDynamicField('Driver ID:', winAnsiSafe(code), [winAnsiSafe(code), 370, 373, 92, 683.75]),
-          findDynamicField('Effective date:', winAnsiSafe(effectiveDate), [winAnsiSafe(effectiveDate), 123, 126, 154, 666.45]),
+          findDynamicField('Driver legal name:', winAnsiSafe(name), [winAnsiSafe(name), 144, 147, 170, 683.75, baseFontSize, false]),
+          findDynamicField('Driver ID:', winAnsiSafe(code), [winAnsiSafe(code), 370, 373, 92, 683.75, baseFontSize, false]),
+          findDynamicField('Effective date:', winAnsiSafe(effectiveDate), [winAnsiSafe(effectiveDate), 123, 126, 154, 666.45, baseFontSize, false]),
         ]
       : [
-          [winAnsiSafe(name), 137, 140, 140, 691.35],
-          [winAnsiSafe(code), 357, 360, 98, 691.35],
-          [winAnsiSafe(effectiveDate), 120, 123, 156, 676.3],
+          findDynamicField('Driver legal name:', winAnsiSafe(name), [winAnsiSafe(name), 137, 140, 140, 691.35, baseFontSize, false]),
+          findDynamicField('Driver ID:', winAnsiSafe(code), [winAnsiSafe(code), 357, 360, 98, 691.35, baseFontSize, false]),
+          findDynamicField('Effective date:', winAnsiSafe(effectiveDate), [winAnsiSafe(effectiveDate), 120, 123, 156, 676.3, baseFontSize, false]),
         ];
 
-    for (const [value, clearX, x, boxWidth, y] of fields) {
-      let size = baseFontSize;
-      while (timesFont.widthOfTextAtSize(value, size) > boxWidth - 6 && size > 6) {
+    for (const [value, clearX, x, boxWidth, y, fieldSize, sansSerif] of fields) {
+      const drawFont = sansSerif ? helveticaFont : timesFont;
+      let size = fieldSize;
+      while (drawFont.widthOfTextAtSize(value, size) > boxWidth - 6 && size > 6) {
         size -= 0.25;
       }
-      if (timesFont.widthOfTextAtSize(value, size) > boxWidth - 6) {
+      if (drawFont.widthOfTextAtSize(value, size) > boxWidth - 6) {
         throw new Error('Name or Driver ID is too long for the contract field.');
       }
       firstPage.drawRectangle({
         x: clearX,
         y: y - 3,
         width: boxWidth,
-        height: 12.5,
+        height: 11.5,
         color: rgb(1, 1, 1),
       });
       firstPage.drawText(value, {
         x,
         y,
         size,
-        font: timesFont,
+        font: drawFont,
         color: rgb(0, 0, 0),
       });
     }
