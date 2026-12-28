@@ -1472,30 +1472,29 @@
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const key = form.getAttribute('data-fleet-avail-form') || '';
-      const btn = form.querySelector('button[type="submit"]');
-      const hidden = form.querySelector('input[name="available"]');
-      if (!btn || !hidden) return;
-      btn.disabled = true;
+      const submitter = event.submitter;
+      const fd = new FormData(form);
+      if (submitter && submitter.name && submitter.value !== undefined) {
+        fd.set(submitter.name, submitter.value);
+      }
+      const buttons = Array.from(form.querySelectorAll('button[type="submit"]'));
+      for (const b of buttons) b.disabled = true;
+      const statusEl = form.parentElement?.querySelector('[data-fleet-avail-status]');
       try {
         const res = await fetch(form.action, {
           method: 'POST',
           headers: { 'X-Flyvan-Async': '1' },
-          body: new FormData(form),
+          body: fd,
         });
         const data = await res.json();
         if (!res.ok || !data?.ok) {
-          form.submit();
+          if (statusEl) statusEl.textContent = data?.error || 'Could not update availability.';
           return;
         }
         const avail = Boolean(data.available);
-        hidden.value = avail ? '0' : '1';
-        btn.textContent = avail ? 'Available · Mark Unavailable' : 'Unavailable · Mark Available';
-        btn.title = avail ? 'Click to mark Unavailable (e.g. workshop)' : 'Click to mark Available';
-        btn.classList.toggle('bg-emerald-600', avail);
-        btn.classList.toggle('hover:bg-rose-600', avail);
-        btn.classList.toggle('bg-rose-600', !avail);
-        btn.classList.toggle('hover:bg-emerald-600', !avail);
-
+        for (const textEl of document.querySelectorAll(`[data-fleet-avail-text="${key}"]`)) {
+          textEl.textContent = avail ? 'Available' : 'Unavailable';
+        }
         for (const wrap of document.querySelectorAll(`[data-fleet-avail-badge="${key}"]`)) {
           setBadgeTone(wrap, avail ? 'Available' : 'Unavailable', avail ? 'green' : 'red');
         }
@@ -1510,10 +1509,13 @@
           else if (data.hasMissing) opt.textContent = `${clean} (Check fields)`;
           else opt.textContent = clean;
         }
+        if (statusEl) {
+          statusEl.textContent = avail ? 'Marked Available' : 'Marked Unavailable';
+        }
       } catch {
-        form.submit();
+        if (statusEl) statusEl.textContent = 'Network error. Please try again.';
       } finally {
-        btn.disabled = false;
+        for (const b of buttons) b.disabled = false;
       }
     });
   }

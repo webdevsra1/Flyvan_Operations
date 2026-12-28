@@ -585,25 +585,6 @@ fleetRoutes.get('/fleet', async (c) => {
           <div class="flex flex-wrap items-center gap-1.5">
             {insBadge && <Badge text={insBadge.text} tone={insBadge.tone} />}
             {safetyBadge && <Badge text={safetyBadge.text} tone={safetyBadge.tone} />}
-            <form
-              method="post"
-              action={`/fleet/${v.id}/availability`}
-              data-fleet-avail-form={`van-${v.id}`}
-              class="inline-flex items-center"
-            >
-              <input type="hidden" name="available" value={v.available === 1 ? '0' : '1'} />
-              <button
-                type="submit"
-                class={`inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition cursor-pointer ${
-                  v.available === 1
-                    ? 'bg-emerald-600 hover:bg-rose-600'
-                    : 'bg-rose-600 hover:bg-emerald-600'
-                }`}
-                title={v.available === 1 ? 'Click to mark Unavailable (e.g. workshop)' : 'Click to mark Available'}
-              >
-                {v.available === 1 ? 'Available · Mark Unavailable' : 'Unavailable · Mark Available'}
-              </button>
-            </form>
           </div>
         </div>
         <div class="flex flex-wrap items-start justify-between gap-3">
@@ -651,6 +632,45 @@ fleetRoutes.get('/fleet', async (c) => {
             </a>
           </div>
         )}
+      </div>
+
+      <div class="mt-3 rounded-xl border border-slate-200 bg-white p-3.5 text-sm">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p class="text-xs font-bold uppercase tracking-wide text-slate-700">Van Availability</p>
+            <p class="text-xs text-slate-500">
+              Current status:{' '}
+              <strong data-fleet-avail-text={`van-${v.id}`}>
+                {v.available === 1 ? 'Available' : 'Unavailable'}
+              </strong>
+              {' · '}Stays active until changed back.
+            </p>
+          </div>
+          <span data-fleet-avail-status class="text-xs font-semibold text-emerald-700" />
+        </div>
+        <form
+          method="post"
+          action={`/fleet/${v.id}/availability`}
+          data-fleet-avail-form={`van-${v.id}`}
+          class="mt-2.5 flex flex-wrap items-center gap-2"
+        >
+          <button
+            type="submit"
+            name="available"
+            value="1"
+            class="inline-flex h-9 items-center rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+          >
+            Mark Available
+          </button>
+          <button
+            type="submit"
+            name="available"
+            value="0"
+            class="inline-flex h-9 items-center rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer"
+          >
+            Mark Unavailable
+          </button>
+        </form>
       </div>
 
       {v.registration_r2_key && (

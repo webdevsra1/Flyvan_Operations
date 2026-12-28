@@ -1150,7 +1150,8 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(markUnavailRes.status).toBe(302);
     const fleetUnavailHtml = await (await admin.request('/fleet')).text();
     expect(fleetUnavailHtml).toContain('border-l-rose-400');
-    expect(fleetUnavailHtml).toContain('Unavailable · Mark Available');
+    expect(fleetUnavailHtml).toContain('>Unavailable<');
+    expect(fleetUnavailHtml).toContain('>Mark Unavailable<');
 
     const assignUnavailVan = await admin.request('/dispatch', {
       method: 'POST',
