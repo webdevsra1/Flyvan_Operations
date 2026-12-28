@@ -289,7 +289,7 @@ availabilityRoutes.get('/availability', async (c) => {
 
       <Card
         title={`Week: ${days[0]} to ${days[6]}`}
-        subtitle="Changes save automatically as you select each cell. Drivers already marked Yes at the other station have Yes disabled."
+        subtitle="Changes save automatically as you select each cell. Pulled drivers are only editable on the specific day(s) they were pulled for."
         actions={
           <div class="flex flex-wrap gap-2">
             <SecondaryButton label="Previous Week" href={weekHref(offsetDay(start, -7))} />
@@ -444,9 +444,15 @@ availabilityRoutes.get('/availability', async (c) => {
                     <tbody class="divide-y divide-slate-100 bg-white">
                       {stationDrivers.map((drv) => {
                         const statuses = days.map((d) => statusByKey.get(`${drv.id}|${st}|${d}`) ?? 'Unconfirmed');
-                        const hasUnconfirmed = statuses.some((s) => s === 'Unconfirmed');
-                        const availTomorrow = statusByKey.get(`${drv.id}|${st}|${tomorrow}`) === 'Available';
                         const isBorrowed = drv.station !== st;
+                        const pulledDayFlags = days.map(
+                          (d) =>
+                            !isBorrowed ||
+                            statusByKey.has(`${drv.id}|${st}|${d}`) ||
+                            assignedByKey.has(`${drv.id}|${st}|${d}`),
+                        );
+                        const hasUnconfirmed = days.some((_, idx) => pulledDayFlags[idx] && statuses[idx] === 'Unconfirmed');
+                        const availTomorrow = statusByKey.get(`${drv.id}|${st}|${tomorrow}`) === 'Available';
                         const searchBlob = `${drv.name} ${drv.station} ${st}`.toLowerCase();
 
                         return (
@@ -466,6 +472,7 @@ availabilityRoutes.get('/availability', async (c) => {
                             </td>
                             {days.map((d, idx) => {
                               const current = statuses[idx];
+                              const isPulledForDay = pulledDayFlags[idx];
                               const isToday = d === today;
                               const isTomorrow = d === tomorrow;
                               const otherBookedStation = STATIONS.find(
@@ -485,30 +492,47 @@ availabilityRoutes.get('/availability', async (c) => {
                                   : '';
 
                               return (
-                                <td class={`min-w-[92px] px-2 py-2 align-middle ${tdCls}`}>
-                                  <select
-                                    name={`${drv.id}_${d}`}
-                                    aria-label={`${drv.name} ${shortDayLabel(d)}`}
-                                    data-avail-cell
-                                    data-driver-id={String(drv.id)}
-                                    data-station={st}
-                                    data-day={d}
-                                    data-is-tomorrow={isTomorrow ? '1' : '0'}
-                                    data-has-route-other={otherHasRoute && otherBookedStation ? otherBookedStation : ''}
-                                    class="control-sm"
-                                  >
-                                    {AVAILABILITY_CHOICES.map(([val, text]) => (
-                                      <option
-                                        value={val}
-                                        selected={current === val}
-                                        disabled={val === 'Available' && disableYes}
-                                      >
-                                        {val === 'Available' && disableYes && otherBookedStation
-                                          ? `✕ Yes (@${otherBookedStation})`
-                                          : text}
-                                      </option>
-                                    ))}
-                                  </select>
+                                <td
+                                  data-avail-cell-wrap
+                                  data-driver-id={String(drv.id)}
+                                  data-station={st}
+                                  data-day={d}
+                                  data-has-route-other={otherHasRoute && otherBookedStation ? otherBookedStation : ''}
+                                  class={`min-w-[92px] px-2 py-2 align-middle ${tdCls}`}
+                                >
+                                  {isPulledForDay ? (
+                                    <select
+                                      name={`${drv.id}_${d}`}
+                                      aria-label={`${drv.name} ${shortDayLabel(d)}`}
+                                      data-avail-cell
+                                      data-driver-id={String(drv.id)}
+                                      data-station={st}
+                                      data-day={d}
+                                      data-is-tomorrow={isTomorrow ? '1' : '0'}
+                                      data-has-route-other={otherHasRoute && otherBookedStation ? otherBookedStation : ''}
+                                      class="control-sm"
+                                    >
+                                      {AVAILABILITY_CHOICES.map(([val, text]) => (
+                                        <option
+                                          value={val}
+                                          selected={current === val}
+                                          disabled={val === 'Available' && disableYes}
+                                        >
+                                          {val === 'Available' && disableYes && otherBookedStation
+                                            ? `✕ Yes (@${otherBookedStation})`
+                                            : text}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <div
+                                      data-avail-unpulled-cell
+                                      title={`Pull ${drv.name} for ${d} first to mark availability at ${st}`}
+                                      class="flex h-9 items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-2 text-xs font-medium text-slate-400"
+                                    >
+                                      —
+                                    </div>
+                                  )}
                                   <span
                                     data-avail-conflict-badge
                                     class={`mt-1 block text-center text-[10px] font-semibold leading-tight text-amber-700 ${
@@ -543,10 +567,10 @@ availabilityRoutes.get('/availability', async (c) => {
         return (
           <Card
             title="Pull Driver from Other Station"
-            subtitle="Bring a driver from the other station for one day. Marks them Available here and Unavailable at their home station for that date."
+            subtitle="Add a driver from the other station for one specific day with none selected (—). Once marked Yes at this station, they become Unavailable at their parent station for that date."
           >
             <form method="post" action="/availability" class="grid items-end gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <input type="hidden" name="availability" value="Available" />
+              <input type="hidden" name="availability" value="Unconfirmed" />
               <Field label="Date" required>
                 <select name="date">
                   {days.map((d) => (
@@ -628,13 +652,16 @@ availabilityRoutes.post('/availability', async (c) => {
       return c.json({ ok: false, error: 'Driver is not active.' }, 404);
     }
     if (activeDriver.station !== station) {
-      const hasSavedAtStation = await c.env.DB.prepare(
-        'SELECT 1 FROM availability WHERE driver_id = ? AND station = ? LIMIT 1',
+      const hasPulledDay = await c.env.DB.prepare(
+        'SELECT 1 FROM availability WHERE driver_id = ? AND station = ? AND day = ? LIMIT 1',
       )
-        .bind(driverId, station)
+        .bind(driverId, station, cellDate)
         .first();
-      if (!hasSavedAtStation) {
-        return c.json({ ok: false, error: 'Use Pull Driver from Other Station to add this driver first.' }, 400);
+      if (!hasPulledDay) {
+        return c.json(
+          { ok: false, error: `Use Pull Driver from Other Station to pull ${activeDriver.name} to ${station} for ${cellDate} first.` },
+          400,
+        );
       }
     }
 
@@ -664,20 +691,31 @@ availabilityRoutes.post('/availability', async (c) => {
         return c.json(
           {
             ok: false,
-            error: `${activeDriver.name} is already marked Available at ${otherAvail.station} on ${cellDate}. Use Pull Driver from Other Station to move them.`,
+            error: `${activeDriver.name} is already marked Available at ${otherAvail.station} on ${cellDate}.`,
           },
           409,
         );
       }
     }
 
-    await c.env.DB.prepare(
-      `INSERT INTO availability (day, station, driver_id, status, updated_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(day, station, driver_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
-    )
-      .bind(cellDate, station, driverId, cellStatus, now)
-      .run();
+    const markParentUnavailable = cellStatus === 'Available' && activeDriver.station !== station;
+    const cellWrites: D1PreparedStatement[] = [
+      c.env.DB.prepare(
+        `INSERT INTO availability (day, station, driver_id, status, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(day, station, driver_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
+      ).bind(cellDate, station, driverId, cellStatus, now),
+    ];
+    if (markParentUnavailable) {
+      cellWrites.push(
+        c.env.DB.prepare(
+          `INSERT INTO availability (day, station, driver_id, status, updated_at)
+           VALUES (?, ?, ?, 'Unavailable', ?)
+           ON CONFLICT(day, station, driver_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
+        ).bind(cellDate, activeDriver.station, driverId, now),
+      );
+    }
+    await c.env.DB.batch(cellWrites);
 
     const dayTotalRow = await c.env.DB.prepare(
       `SELECT COUNT(*) AS n
@@ -687,6 +725,23 @@ availabilityRoutes.post('/availability', async (c) => {
     )
       .bind(cellDate, station)
       .first<{ n: number }>();
+
+    let parentStationUpdate: { station: Station; status: string; dayTotal: number } | null = null;
+    if (markParentUnavailable) {
+      const parentTotalRow = await c.env.DB.prepare(
+        `SELECT COUNT(*) AS n
+         FROM availability a
+         JOIN drivers d ON d.id = a.driver_id
+         WHERE a.day = ? AND a.station = ? AND a.status = 'Available' AND d.status = 'Active'`,
+      )
+        .bind(cellDate, activeDriver.station)
+        .first<{ n: number }>();
+      parentStationUpdate = {
+        station: activeDriver.station,
+        status: 'Unavailable',
+        dayTotal: Number(parentTotalRow?.n ?? 0),
+      };
+    }
 
     const tomorrow = offsetDay(dayNow(), 1);
     const tomorrowUpdate =
@@ -705,6 +760,7 @@ availabilityRoutes.post('/availability', async (c) => {
       date: cellDate,
       status: cellStatus,
       dayTotal: Number(dayTotalRow?.n ?? 0),
+      parentStationUpdate,
       tomorrow,
       tomorrowUpdate,
     });
@@ -729,7 +785,7 @@ availabilityRoutes.post('/availability', async (c) => {
     const [driversRes, savedAtStationRes, otherAvailRes, otherRoutesRes] = await c.env.DB.batch([
       c.env.DB.prepare("SELECT id, name, station FROM drivers WHERE status = 'Active'"),
       c.env.DB.prepare(
-        'SELECT driver_id FROM availability WHERE station = ? AND day BETWEEN ? AND ?',
+        'SELECT driver_id, day FROM availability WHERE station = ? AND day BETWEEN ? AND ?',
       ).bind(station, dates[0], dates[6]),
       c.env.DB.prepare(
         "SELECT driver_id, day, station FROM availability WHERE station != ? AND status = 'Available' AND day BETWEEN ? AND ?",
@@ -740,7 +796,9 @@ availabilityRoutes.post('/availability', async (c) => {
     ]);
 
     const driverMap = new Map((driversRes.results as ActiveDriverRow[]).map((d) => [d.id, d]));
-    const savedAtStationIds = new Set((savedAtStationRes.results as { driver_id: number }[]).map((r) => r.driver_id));
+    const savedAtStationDayKeys = new Set(
+      (savedAtStationRes.results as { driver_id: number; day: string }[]).map((r) => `${r.driver_id}|${r.day}`),
+    );
     const otherAvailRows = otherAvailRes.results as { driver_id: number; day: string; station: Station }[];
     const otherRouteRows = otherRoutesRes.results as { driver_id: number; day: string; station: Station; route: string }[];
 
@@ -748,9 +806,9 @@ availabilityRoutes.post('/availability', async (c) => {
     for (const id of driverIds) {
       const drv = driverMap.get(id);
       if (!drv) continue;
-      if (drv.station !== station && !savedAtStationIds.has(id)) continue;
 
       for (const d of dates) {
+        if (drv.station !== station && !savedAtStationDayKeys.has(`${id}|${d}`)) continue;
         const raw = String(body[`${id}_${d}`] ?? '');
         if (!AVAILABILITY_STATUSES.includes(raw as (typeof AVAILABILITY_STATUSES)[number])) {
           return c.redirect(`/availability?day=${week}&error=${encodeURIComponent('Invalid availability selection.')}`);
@@ -780,6 +838,15 @@ availabilityRoutes.post('/availability', async (c) => {
              ON CONFLICT(day, station, driver_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
           ).bind(d, station, id, raw, now),
         );
+        if (raw === 'Available' && drv.station !== station) {
+          upserts.push(
+            c.env.DB.prepare(
+              `INSERT INTO availability (day, station, driver_id, status, updated_at)
+               VALUES (?, ?, ?, 'Unavailable', ?)
+               ON CONFLICT(day, station, driver_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
+            ).bind(d, drv.station, id, now),
+          );
+        }
       }
     }
 
@@ -950,6 +1017,63 @@ availabilityRoutes.post('/availability', async (c) => {
           ? `${activeDriver.name} (from ${activeDriver.station}) marked Available at ${station} on ${singleDate}.`
           : 'Availability saved.';
     return c.redirect(`/availability?day=${singleDate}&success=${encodeURIComponent(msg)}`);
+  }
+
+  if (activeDriver.station !== station && singleStatus === 'Unconfirmed') {
+    const [otherRouteRes, otherAvailRes] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        'SELECT station, route FROM routes WHERE day = ? AND driver_id = ? AND station != ? LIMIT 1',
+      ).bind(singleDate, driverId, station),
+      c.env.DB.prepare(
+        "SELECT station FROM availability WHERE day = ? AND driver_id = ? AND station != ? AND status = 'Available' LIMIT 1",
+      ).bind(singleDate, driverId, station),
+    ]);
+    const otherRoute = otherRouteRes.results[0] as { station: Station; route: string } | undefined;
+    if (otherRoute) {
+      const errUrl = user.isAdmin
+        ? `/availability?day=${singleDate}&station=${encodeURIComponent(station)}&error=`
+        : `/availability?day=${singleDate}&error=`;
+      return c.redirect(
+        errUrl +
+          encodeURIComponent(
+            `${activeDriver.name} is already assigned route ${routeDisplayNumber(otherRoute.route)} at ${otherRoute.station} on ${singleDate}. Unassign that route before pulling them to ${station}.`,
+          ),
+      );
+    }
+
+    await c.env.DB.prepare(
+      `INSERT INTO availability (day, station, driver_id, status, updated_at)
+       VALUES (?, ?, ?, 'Unconfirmed', ?)
+       ON CONFLICT(day, station, driver_id) DO NOTHING`,
+    )
+      .bind(singleDate, station, driverId, now)
+      .run();
+
+    await recordAudit({
+      db: c.env.DB,
+      actorUserId: user.id,
+      actorUsername: user.username,
+      action: 'availability_pull',
+      targetType: 'availability',
+      targetId: `${station}:${singleDate}:${driverId}`,
+      station,
+      details: {
+        driverName: activeDriver.name,
+        homeStation: activeDriver.station,
+        day: singleDate,
+      },
+      ip: getClientIp(c),
+      dataKey: c.env.DATA_KEY,
+    });
+
+    const otherAvail = otherAvailRes.results[0] as { station: Station } | undefined;
+    const msg = otherAvail
+      ? `Added ${activeDriver.name} (from ${activeDriver.station}) to ${station} for ${singleDate} as — (none selected). Note: currently marked Yes at ${otherAvail.station}.`
+      : `Added ${activeDriver.name} (from ${activeDriver.station}) to ${station} for ${singleDate} as — (none selected). Mark Yes on that day when confirmed.`;
+    const okUrl = user.isAdmin
+      ? `/availability?day=${singleDate}&station=${encodeURIComponent(station)}&success=`
+      : `/availability?day=${singleDate}&success=`;
+    return c.redirect(okUrl + encodeURIComponent(msg));
   }
 
   await c.env.DB.prepare(

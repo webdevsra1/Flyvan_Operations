@@ -877,17 +877,18 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(createAdminNoStation.status).toBe(302);
     expect(decodeURIComponent(createAdminNoStation.headers.get('location') ?? '')).toContain('Created account for secondadmin');
 
-    // Cross-station availability override: mark driver 1 (Ottawa) Available Tue & Wed in Ottawa,
-    // then Pembroke supervisor pulls driver 1 into Pembroke for Tuesday via Quick Single-Day Update.
+    // Cross-station availability: mark driver 1 (Ottawa) Available on Wed only in Ottawa,
+    // then Pembroke supervisor pulls driver 1 into Pembroke for Tuesday (starts as Unconfirmed / none selected).
     const tue = offsetDay(weekMon, 1);
     const wed = offsetDay(weekMon, 2);
+    const thu = offsetDay(weekMon, 3);
     const ottawaWeekForm: Record<string, string> = {
       driver_id: '1',
       station: 'Ottawa',
       week: weekMon,
     };
     for (let i = 0; i < 7; i++) {
-      ottawaWeekForm[offsetDay(weekMon, i)] = i === 1 || i === 2 ? 'Available' : 'Unconfirmed';
+      ottawaWeekForm[offsetDay(weekMon, i)] = i === 2 ? 'Available' : 'Unconfirmed';
     }
     const saveOttawaWeek = await admin.request('/availability', {
       method: 'POST',
@@ -895,26 +896,64 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     });
     expect(decodeURIComponent(saveOttawaWeek.headers.get('location') ?? '')).toContain('Weekly availability saved');
 
-    // Pembroke supervisor pulls Ottawa driver 1 into Pembroke for Tuesday (overriding Ottawa Tuesday!)
+    // Pembroke supervisor pulls Ottawa driver 1 into Pembroke for Tuesday -> added as Unconfirmed (none selected)
     const pullToPemb = await sup.request('/availability', {
       method: 'POST',
       form: {
         date: tue,
         station: 'Pembroke',
         driver_id: '1',
-        availability: 'Available',
+        availability: 'Unconfirmed',
       },
     });
-    expect(decodeURIComponent(pullToPemb.headers.get('location') ?? '')).toContain('overrode Ottawa');
+    expect(decodeURIComponent(pullToPemb.headers.get('location') ?? '')).toContain('none selected');
 
-    // Trying to mark driver 1 Available at Ottawa on Tuesday via Save Week must be rejected
+    // While Pembroke Tuesday is still Unconfirmed (—), Ottawa can still mark Tuesday Available, then unmark it
+    const ottawaTueBeforePembYes = await admin.request('/availability', {
+      method: 'POST',
+      headers: { 'X-Flyvan-Async': '1' },
+      form: { mode: 'cell', station: 'Ottawa', driver_id: '1', date: tue, availability: 'Available' },
+    });
+    expect(ottawaTueBeforePembYes.status).toBe(200);
+    await admin.request('/availability', {
+      method: 'POST',
+      headers: { 'X-Flyvan-Async': '1' },
+      form: { mode: 'cell', station: 'Ottawa', driver_id: '1', date: tue, availability: 'Unconfirmed' },
+    });
+
+    // Unpulled days (e.g. Thursday) are NOT editable at Pembroke until pulled again for that day
+    const unpulledDayEdit = await sup.request('/availability', {
+      method: 'POST',
+      headers: { 'X-Flyvan-Async': '1' },
+      form: { mode: 'cell', station: 'Pembroke', driver_id: '1', date: thu, availability: 'Available' },
+    });
+    expect(unpulledDayEdit.status).toBe(400);
+
+    // Once Pembroke marks Tuesday Available, parent station Ottawa automatically becomes Unavailable for Tuesday
+    const pembConfirmTue = await sup.request('/availability', {
+      method: 'POST',
+      headers: { 'X-Flyvan-Async': '1' },
+      form: { mode: 'cell', station: 'Pembroke', driver_id: '1', date: tue, availability: 'Available' },
+    });
+    expect(pembConfirmTue.status).toBe(200);
+    expect(await pembConfirmTue.json()).toMatchObject({
+      ok: true,
+      station: 'Pembroke',
+      status: 'Available',
+      parentStationUpdate: { station: 'Ottawa', status: 'Unavailable' },
+    });
+
+    // Trying to mark driver 1 Available at Ottawa on Tuesday via Save Week must now be rejected
     const conflictWeek = await admin.request('/availability', {
       method: 'POST',
-      form: ottawaWeekForm,
+      form: {
+        ...ottawaWeekForm,
+        [tue]: 'Available',
+      },
     });
     expect(decodeURIComponent(conflictWeek.headers.get('location') ?? '')).toContain('already marked Available at Pembroke');
 
-    // Wednesday remains Available at Ottawa; Tuesday is now Unavailable at Ottawa & Available at Pembroke
+    // Wednesday remains Available at Ottawa; Pembroke only has editable select on Tuesday (unpulled days locked)
     const pembAvailHtml = await (await sup.request(`/availability?day=${weekMon}`)).text();
     expect(pembAvailHtml).toContain('from Ottawa');
     expect(pembAvailHtml).toContain('@Ottawa');
@@ -922,13 +961,16 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(pembAvailHtml).toContain('data-avail-search');
     expect(pembAvailHtml).toContain('data-avail-station="Pembroke"');
     expect(pembAvailHtml).toContain('Pull Driver from Other Station');
-    expect(pembAvailHtml).toContain('disabled=""');
-    expect(pembAvailHtml).toContain('✕ Yes (@Ottawa)');
+    expect(pembAvailHtml).toContain(`name="1_${tue}"`);
+    expect(pembAvailHtml).not.toContain(`name="1_${thu}"`);
+    expect(pembAvailHtml).toContain('data-avail-unpulled-cell');
 
     // Admin station tab filter hides the other station section and filters Pull Driver to only the opposite station
     const ottawaOnlyAvail = await (await admin.request(`/availability?day=${weekMon}&station=Ottawa`)).text();
     expect(ottawaOnlyAvail).toContain('data-avail-station="Ottawa"');
     expect(ottawaOnlyAvail).not.toContain('data-avail-station="Pembroke"');
+    expect(ottawaOnlyAvail).toContain('disabled=""');
+    expect(ottawaOnlyAvail).toContain('✕ Yes (@Pembroke)');
     const ottawaPullMatch = ottawaOnlyAvail.match(/data-pull-driver[\s\S]*?<\/select>/);
     expect(ottawaPullMatch?.[0]).toContain('No active drivers at other station');
     expect(ottawaPullMatch?.[0]).not.toContain('Alex Sample · Ottawa');
@@ -952,7 +994,6 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(decodeURIComponent(batchConflict.headers.get('location') ?? '')).toContain('already marked Available at Pembroke');
 
     // Live cell auto-save (mode=cell) rejects conflicting Yes (409) and saves non-conflicting day (200)
-    const thu = offsetDay(weekMon, 3);
     const cellConflict = await admin.request('/availability', {
       method: 'POST',
       headers: { 'X-Flyvan-Async': '1' },

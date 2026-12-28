@@ -525,12 +525,32 @@
           }
         }
 
-        // Sync other station's cell on the same page (Admin All Stations view)
-        for (const other of availCells) {
-          if (other === sel) continue;
-          if (other.getAttribute('data-driver-id') !== driverId || other.getAttribute('data-day') !== day) continue;
-          const yesOpt = other.querySelector('option[value="Available"]');
-          const badge = other.parentElement?.querySelector('[data-avail-conflict-badge]');
+        // Sync other station's cell(s) and parent station Unavailable state on the same page
+        if (data.parentStationUpdate) {
+          const parentSt = data.parentStationUpdate.station;
+          const parentTotalEl = document.querySelector(`[data-avail-day-total="${parentSt}|${day}"]`);
+          if (parentTotalEl) parentTotalEl.textContent = `${data.parentStationUpdate.dayTotal} yes`;
+        }
+        const availWraps = Array.from(document.querySelectorAll('[data-avail-cell-wrap]'));
+        for (const wrap of availWraps) {
+          const wrapStation = wrap.getAttribute('data-station') || '';
+          if (wrapStation === station) continue;
+          if (wrap.getAttribute('data-driver-id') !== driverId || wrap.getAttribute('data-day') !== day) continue;
+          const other = wrap.querySelector('select[data-avail-cell]');
+          const yesOpt = other?.querySelector('option[value="Available"]');
+          const badge = wrap.querySelector('[data-avail-conflict-badge]');
+          if (data.parentStationUpdate && wrapStation === data.parentStationUpdate.station && other) {
+            other.value = data.parentStationUpdate.status;
+            other.dataset.prevValue = data.parentStationUpdate.status;
+            const parentRow = other.closest('tr[data-avail-row]');
+            if (parentRow) {
+              const pSelects = Array.from(parentRow.querySelectorAll('select[data-avail-cell]'));
+              parentRow.setAttribute('data-unconfirmed', pSelects.some((s) => s.value === 'Unconfirmed') ? '1' : '0');
+              if (other.getAttribute('data-is-tomorrow') === '1') {
+                parentRow.setAttribute('data-tomorrow', '0');
+              }
+            }
+          }
           if (data.status === 'Available') {
             if (yesOpt && other.value !== 'Available') {
               yesOpt.disabled = true;
@@ -540,7 +560,7 @@
               badge.textContent = `@${station}`;
               badge.classList.remove('hidden');
             }
-          } else if (other.getAttribute('data-has-route-other') !== station) {
+          } else if (wrap.getAttribute('data-has-route-other') !== station) {
             if (yesOpt) {
               yesOpt.disabled = false;
               yesOpt.textContent = 'Yes';
