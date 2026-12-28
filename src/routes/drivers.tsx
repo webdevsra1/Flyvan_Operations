@@ -1945,7 +1945,7 @@ driverRoutes.post('/drivers/:id/approve', async (c) => {
       setContractYes = reqDocs.every((doc) => signedSet.has(doc.document_id));
 
       for (const cs of signedDocs) {
-        if (cs.kind !== 'general' || !cs.personalized_r2_key) continue;
+        if ((cs.kind !== 'general' && cs.kind !== 'rental') || !cs.personalized_r2_key) continue;
         const signedBytes = await unsealFromR2(
           c.env.FILES,
           cs.personalized_r2_key,

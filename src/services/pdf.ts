@@ -583,7 +583,7 @@ export async function stampCompanyApprovalOnContractPdf(
   const firstPageText = allPages[0] ?? '';
   const isRentalAgreement =
     firstPageText.includes('FLYVAN VEHICLE RENTAL AGREEMENT 2027') && firstPageText.includes('Driver legal name:');
-  if (isRentalAgreement) {
+  if (isRentalAgreement && firstPageText.includes('Flyvan accepts each rental')) {
     return { bytes: sourceBytes, stamped: false };
   }
 
@@ -600,6 +600,26 @@ export async function stampCompanyApprovalOnContractPdf(
   const safeAdmin = winAnsiSafe(adminName.trim().replace(/\s+/g, ' ') || 'Flyvan Express');
   const dateOnly = winAnsiSafe(effectiveDateToronto());
   const timestamp = winAnsiSafe(formatTorontoTimestamp(approvedAtIso));
+
+  if (isRentalAgreement) {
+    drawElectronicSignatureBox({
+      page: pages[0],
+      boxX: 52,
+      boxY: 94,
+      boxW: 508,
+      boxH: 78,
+      leftTitle: 'FLYVAN AUTHORIZED SIGNATURE',
+      rightTitle: 'DATE APPROVED',
+      signerText: safeAdmin,
+      subLeftText: `Authorized Signer: ${safeAdmin} · Flyvan Express`,
+      dateText: dateOnly,
+      subRightText: `${timestamp} (America/Toronto)`,
+      italicFont,
+      regularFont,
+      boldFont,
+    });
+    return { bytes: await saveCompatPdf(pdfDoc), stamped: true };
+  }
 
   const isDriverAgreement =
     firstPageText.includes('2027 Driver Services Agreement') && firstPageText.includes('Driver legal name:');

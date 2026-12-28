@@ -24,6 +24,7 @@ import {
   needsPdfCompatRewrite,
   personalizeContractPdf,
   rewritePdfClassicXref,
+  stampCompanyApprovalOnContractPdf,
   stampSignatureOnContractPdf,
 } from '../src/services/pdf';
 
@@ -277,15 +278,20 @@ describe('Core helpers, crypto, invoice math & Vision OCR parser', () => {
     const src = new Uint8Array(await doc.save({ useObjectStreams: false }));
     const personalized = await personalizeContractPdf(src, 'Aneesh Krishnakumar', 'DRV-4012');
     const signed = await stampSignatureOnContractPdf(personalized, 'Aneesh Krishnakumar', '2026-12-28T02:25:00.000Z');
-    const pages = await extractAllPagesLayoutText(signed);
+    const approved = await stampCompanyApprovalOnContractPdf(signed, 'Owner Admin', '2026-12-28T02:30:00.000Z');
+    expect(approved.stamped).toBe(true);
+    const pages = await extractAllPagesLayoutText(approved.bytes);
     expect(pages).toHaveLength(1);
     expect(pages[0]).toContain('Aneesh Krishnakumar');
     expect(pages[0]).toContain('DRV-4012');
     expect(pages[0]).toContain('DRIVER ELECTRONIC SIGNATURE');
     expect(pages[0]).toContain('Printed Name: Aneesh Krishnakumar');
+    expect(pages[0]).toContain('FLYVAN AUTHORIZED SIGNATURE');
+    expect(pages[0]).toContain('Authorized Signer: Owner Admin');
+    expect(pages[0]).toContain('DATE APPROVED');
 
     const { getDocumentProxy } = await import('unpdf');
-    const proxy = await getDocumentProxy(new Uint8Array(signed));
+    const proxy = await getDocumentProxy(new Uint8Array(approved.bytes));
     const p1 = await proxy.getPage(1);
     const tc = await p1.getTextContent();
     const placedName = (tc.items as Array<{ str?: string; transform?: number[] }>).find((i) => i.str === 'Aneesh Krishnakumar');
