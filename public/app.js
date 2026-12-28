@@ -1468,6 +1468,20 @@
     else badge.classList.add('bg-rose-50', 'text-rose-700', 'ring-rose-200');
   };
 
+  const setAvailCardColor = (card, isAvail) => {
+    if (!card) return;
+    card.classList.toggle('border-emerald-300', isAvail);
+    card.classList.toggle('bg-emerald-50/70', isAvail);
+    card.classList.toggle('border-rose-300', !isAvail);
+    card.classList.toggle('bg-rose-50/70', !isAvail);
+  };
+
+  const setTextGreenRed = (el, isGreen) => {
+    if (!el) return;
+    el.classList.toggle('text-emerald-700', isGreen);
+    el.classList.toggle('text-rose-700', !isGreen);
+  };
+
   for (const form of document.querySelectorAll('form[data-fleet-avail-form]')) {
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -1488,12 +1502,17 @@
         });
         const data = await res.json();
         if (!res.ok || !data?.ok) {
-          if (statusEl) statusEl.textContent = data?.error || 'Could not update availability.';
+          if (statusEl) {
+            setTextGreenRed(statusEl, false);
+            statusEl.textContent = data?.error || 'Could not update availability.';
+          }
           return;
         }
         const avail = Boolean(data.available);
+        setAvailCardColor(document.querySelector(`[data-fleet-avail-card="${key}"]`), avail);
         for (const textEl of document.querySelectorAll(`[data-fleet-avail-text="${key}"]`)) {
           textEl.textContent = avail ? 'Available' : 'Unavailable';
+          setTextGreenRed(textEl, avail);
         }
         for (const wrap of document.querySelectorAll(`[data-fleet-avail-badge="${key}"]`)) {
           setBadgeTone(wrap, avail ? 'Available' : 'Unavailable', avail ? 'green' : 'red');
@@ -1510,10 +1529,14 @@
           else opt.textContent = clean;
         }
         if (statusEl) {
+          setTextGreenRed(statusEl, avail);
           statusEl.textContent = avail ? 'Marked Available' : 'Marked Unavailable';
         }
       } catch {
-        if (statusEl) statusEl.textContent = 'Network error. Please try again.';
+        if (statusEl) {
+          setTextGreenRed(statusEl, false);
+          statusEl.textContent = 'Network error. Please try again.';
+        }
       } finally {
         for (const b of buttons) b.disabled = false;
       }
@@ -1540,11 +1563,18 @@
         });
         const data = await res.json();
         if (!res.ok || !data?.ok) {
-          if (statusEl) statusEl.textContent = data?.error || 'Could not update availability.';
+          if (statusEl) {
+            setTextGreenRed(statusEl, false);
+            statusEl.textContent = data?.error || 'Could not update availability.';
+          }
           return;
         }
         const availToday = Boolean(data.availToday);
         const availTomorrow = Boolean(data.availTomorrow);
+        const selectedAvail =
+          data.status === 'Available' ||
+          (data.status === 'Auto' && (data.day === data.today ? availToday : availTomorrow));
+        setAvailCardColor(document.querySelector(`[data-owned-avail-card="${key}"]`), selectedAvail);
         for (const wrap of document.querySelectorAll(`[data-owned-today-badge="${key}"]`)) {
           const isShort = wrap.getAttribute('data-badge-mode') === 'short';
           const text = availToday
@@ -1575,6 +1605,7 @@
           opt.textContent = data.driverStatus === 'Inactive' ? clean : !availToday ? `${clean} (Unavailable)` : clean;
         }
         if (statusEl) {
+          setTextGreenRed(statusEl, selectedAvail);
           statusEl.textContent =
             data.status === 'Auto' ? `Reset to Auto for ${data.day}` : `Marked ${data.status} for ${data.day}`;
         }

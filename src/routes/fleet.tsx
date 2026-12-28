@@ -634,19 +634,30 @@ fleetRoutes.get('/fleet', async (c) => {
         )}
       </div>
 
-      <div class="mt-3 rounded-xl border border-slate-200 bg-white p-3.5 text-sm">
+      <div
+        data-fleet-avail-card={`van-${v.id}`}
+        class={`mt-3 rounded-xl border p-3.5 text-sm transition ${
+          v.available === 1 ? 'border-emerald-300 bg-emerald-50/70' : 'border-rose-300 bg-rose-50/70'
+        }`}
+      >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <p class="text-xs font-bold uppercase tracking-wide text-slate-700">Van Availability</p>
-            <p class="text-xs text-slate-500">
+            <p class="text-xs text-slate-600">
               Current status:{' '}
-              <strong data-fleet-avail-text={`van-${v.id}`}>
+              <strong
+                data-fleet-avail-text={`van-${v.id}`}
+                class={v.available === 1 ? 'text-emerald-700' : 'text-rose-700'}
+              >
                 {v.available === 1 ? 'Available' : 'Unavailable'}
               </strong>
               {' · '}Stays active until changed back.
             </p>
           </div>
-          <span data-fleet-avail-status class="text-xs font-semibold text-emerald-700" />
+          <span
+            data-fleet-avail-status
+            class={`text-xs font-semibold ${v.available === 1 ? 'text-emerald-700' : 'text-rose-700'}`}
+          />
         </div>
         <form
           method="post"
@@ -1826,15 +1837,23 @@ fleetRoutes.get('/fleet', async (c) => {
                     </div>
                   </dl>
 
-                  <div class="rounded-xl border border-slate-200 bg-white p-3.5 text-sm">
+                  <div
+                    data-owned-avail-card={`owned-${d.driver_id}`}
+                    class={`rounded-xl border p-3.5 text-sm transition ${
+                      availTomorrow ? 'border-emerald-300 bg-emerald-50/70' : 'border-rose-300 bg-rose-50/70'
+                    }`}
+                  >
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <p class="text-xs font-bold uppercase tracking-wide text-slate-700">Van Availability</p>
-                        <p class="text-xs text-slate-500">
+                        <p class="text-xs text-slate-600">
                           Auto follows driver&apos;s availability (Today: <strong>{driverAvailToday ? 'Available' : 'Not Available'}</strong> · Tomorrow ({tomorrow}): <strong>{driverAvailTomorrow ? 'Available' : 'Not Available'}</strong>).
                         </p>
                       </div>
-                      <span data-owned-avail-status class="text-xs font-semibold text-emerald-700" />
+                      <span
+                        data-owned-avail-status
+                        class={`text-xs font-semibold ${availTomorrow ? 'text-emerald-700' : 'text-rose-700'}`}
+                      />
                     </div>
                     <form
                       method="post"
