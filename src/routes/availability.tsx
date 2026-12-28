@@ -501,29 +501,46 @@ availabilityRoutes.get('/availability', async (c) => {
                                   class={`min-w-[92px] px-2 py-2 align-middle ${tdCls}`}
                                 >
                                   {isPulledForDay ? (
-                                    <select
-                                      name={`${drv.id}_${d}`}
-                                      aria-label={`${drv.name} ${shortDayLabel(d)}`}
-                                      data-avail-cell
-                                      data-driver-id={String(drv.id)}
-                                      data-station={st}
-                                      data-day={d}
-                                      data-is-tomorrow={isTomorrow ? '1' : '0'}
-                                      data-has-route-other={otherHasRoute && otherBookedStation ? otherBookedStation : ''}
-                                      class="control-sm"
-                                    >
-                                      {AVAILABILITY_CHOICES.map(([val, text]) => (
-                                        <option
-                                          value={val}
-                                          selected={current === val}
-                                          disabled={val === 'Available' && disableYes}
-                                        >
-                                          {val === 'Available' && disableYes && otherBookedStation
-                                            ? `✕ Yes (@${otherBookedStation})`
-                                            : text}
-                                        </option>
-                                      ))}
-                                    </select>
+                                    <div>
+                                      <button
+                                        type="button"
+                                        data-avail-trigger
+                                        aria-haspopup="listbox"
+                                        aria-expanded="false"
+                                        aria-label={`${drv.name} ${shortDayLabel(d)}`}
+                                        class="avail-trigger-btn"
+                                      >
+                                        <span data-avail-trigger-label>
+                                          {AVAILABILITY_CHOICES.find(([val]) => val === current)?.[1] ?? '—'}
+                                        </span>
+                                        <svg class="h-3.5 w-3.5 shrink-0 opacity-70" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                          <path d="m6 8 4 4 4-4" />
+                                        </svg>
+                                      </button>
+                                      <select
+                                        name={`${drv.id}_${d}`}
+                                        aria-label={`${drv.name} ${shortDayLabel(d)}`}
+                                        data-avail-cell
+                                        data-driver-id={String(drv.id)}
+                                        data-station={st}
+                                        data-day={d}
+                                        data-is-tomorrow={isTomorrow ? '1' : '0'}
+                                        data-has-route-other={otherHasRoute && otherBookedStation ? otherBookedStation : ''}
+                                        tabindex={-1}
+                                        aria-hidden="true"
+                                        class="sr-only"
+                                      >
+                                        {AVAILABILITY_CHOICES.map(([val, text]) => (
+                                          <option
+                                            value={val}
+                                            selected={current === val}
+                                            disabled={val === 'Available' && disableYes}
+                                          >
+                                            {text}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
                                   ) : (
                                     <div
                                       data-avail-unpulled-cell

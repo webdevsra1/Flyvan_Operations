@@ -468,135 +468,234 @@
     }
   }
 
-  // Live auto-save & cross-station Yes disabling on /availability
+  // Live auto-save, custom dropdown menu (with properly greyed-out Yes), & cross-station sync on /availability
+  const availChoices = [
+    ['Unconfirmed', '—'],
+    ['Available', 'Yes'],
+    ['Unavailable', 'No'],
+  ];
+  const availLabelFor = (val) => availChoices.find(([v]) => v === val)?.[1] || '—';
+  const syncTriggerLabel = (sel) => {
+    const labelEl = sel.closest('[data-avail-cell-wrap]')?.querySelector('[data-avail-trigger-label]');
+    if (labelEl) labelEl.textContent = availLabelFor(sel.value);
+  };
+
+  let activeMenuTrigger = null;
+  const availMenu = document.createElement('div');
+  availMenu.id = 'avail-cell-menu';
+  availMenu.className = 'avail-cell-menu hidden';
+  availMenu.setAttribute('role', 'listbox');
+  document.body.appendChild(availMenu);
+
+  const closeAvailMenu = () => {
+    availMenu.classList.add('hidden');
+    availMenu.innerHTML = '';
+    if (activeMenuTrigger) {
+      activeMenuTrigger.setAttribute('aria-expanded', 'false');
+      activeMenuTrigger = null;
+    }
+  };
+
   const availCells = Array.from(document.querySelectorAll('select[data-avail-cell]'));
-  for (const sel of availCells) {
-    sel.dataset.prevValue = sel.value;
-    sel.addEventListener('change', async () => {
-      const driverId = sel.getAttribute('data-driver-id') || '';
-      const station = sel.getAttribute('data-station') || '';
-      const day = sel.getAttribute('data-day') || '';
-      const prevVal = sel.dataset.prevValue || 'Unconfirmed';
-      const nextVal = sel.value;
-      const statusEl = document.querySelector(`[data-avail-save-status="${station}"]`);
-      const errEl = document.querySelector(`[data-avail-station-error="${station}"]`);
-      if (errEl) {
-        errEl.textContent = '';
-        errEl.classList.add('hidden');
-      }
-      if (statusEl) statusEl.textContent = 'Saving...';
-      sel.disabled = true;
+  const saveAvailCell = async (sel, nextVal) => {
+    const driverId = sel.getAttribute('data-driver-id') || '';
+    const station = sel.getAttribute('data-station') || '';
+    const day = sel.getAttribute('data-day') || '';
+    const prevVal = sel.dataset.prevValue || 'Unconfirmed';
+    const trigger = sel.closest('[data-avail-cell-wrap]')?.querySelector('[data-avail-trigger]');
+    const statusEl = document.querySelector(`[data-avail-save-status="${station}"]`);
+    const errEl = document.querySelector(`[data-avail-station-error="${station}"]`);
+    if (errEl) {
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+    }
+    if (statusEl) statusEl.textContent = 'Saving...';
+    sel.value = nextVal;
+    syncTriggerLabel(sel);
+    sel.disabled = true;
+    if (trigger) trigger.disabled = true;
 
-      const fd = new FormData();
-      fd.set('mode', 'cell');
-      fd.set('station', station);
-      fd.set('driver_id', driverId);
-      fd.set('date', day);
-      fd.set('availability', nextVal);
+    const fd = new FormData();
+    fd.set('mode', 'cell');
+    fd.set('station', station);
+    fd.set('driver_id', driverId);
+    fd.set('date', day);
+    fd.set('availability', nextVal);
 
-      try {
-        const res = await fetch('/availability', {
-          method: 'POST',
-          headers: { 'X-Flyvan-Async': '1' },
-          body: fd,
-        });
-        const data = await res.json();
-        if (!res.ok || !data?.ok) {
-          sel.value = prevVal;
-          if (statusEl) statusEl.textContent = '';
-          if (errEl) {
-            errEl.textContent = data?.error || 'Could not save availability.';
-            errEl.classList.remove('hidden');
-          }
-          return;
-        }
-        sel.dataset.prevValue = data.status;
-        if (statusEl) statusEl.textContent = 'Saved';
-
-        const totalEl = document.querySelector(`[data-avail-day-total="${station}|${day}"]`);
-        if (totalEl) totalEl.textContent = `${data.dayTotal} yes`;
-
-        const row = sel.closest('tr[data-avail-row]');
-        if (row) {
-          const rowSelects = Array.from(row.querySelectorAll('select[data-avail-cell]'));
-          row.setAttribute('data-unconfirmed', rowSelects.some((s) => s.value === 'Unconfirmed') ? '1' : '0');
-          if (sel.getAttribute('data-is-tomorrow') === '1') {
-            row.setAttribute('data-tomorrow', data.status === 'Available' ? '1' : '0');
-          }
-        }
-
-        // Sync other station's cell(s) and parent station Unavailable state on the same page
-        if (data.parentStationUpdate) {
-          const parentSt = data.parentStationUpdate.station;
-          const parentTotalEl = document.querySelector(`[data-avail-day-total="${parentSt}|${day}"]`);
-          if (parentTotalEl) parentTotalEl.textContent = `${data.parentStationUpdate.dayTotal} yes`;
-        }
-        const availWraps = Array.from(document.querySelectorAll('[data-avail-cell-wrap]'));
-        for (const wrap of availWraps) {
-          const wrapStation = wrap.getAttribute('data-station') || '';
-          if (wrapStation === station) continue;
-          if (wrap.getAttribute('data-driver-id') !== driverId || wrap.getAttribute('data-day') !== day) continue;
-          const other = wrap.querySelector('select[data-avail-cell]');
-          const yesOpt = other?.querySelector('option[value="Available"]');
-          const badge = wrap.querySelector('[data-avail-conflict-badge]');
-          if (data.parentStationUpdate && wrapStation === data.parentStationUpdate.station && other) {
-            other.value = data.parentStationUpdate.status;
-            other.dataset.prevValue = data.parentStationUpdate.status;
-            const parentRow = other.closest('tr[data-avail-row]');
-            if (parentRow) {
-              const pSelects = Array.from(parentRow.querySelectorAll('select[data-avail-cell]'));
-              parentRow.setAttribute('data-unconfirmed', pSelects.some((s) => s.value === 'Unconfirmed') ? '1' : '0');
-              if (other.getAttribute('data-is-tomorrow') === '1') {
-                parentRow.setAttribute('data-tomorrow', '0');
-              }
-            }
-          }
-          if (data.status === 'Available') {
-            if (yesOpt && other.value !== 'Available') {
-              yesOpt.disabled = true;
-              yesOpt.textContent = `✕ Yes (@${station})`;
-            }
-            if (badge) {
-              badge.textContent = `@${station}`;
-              badge.classList.remove('hidden');
-            }
-          } else if (wrap.getAttribute('data-has-route-other') !== station) {
-            if (yesOpt) {
-              yesOpt.disabled = false;
-              yesOpt.textContent = 'Yes';
-            }
-            if (badge) {
-              badge.textContent = '';
-              badge.classList.add('hidden');
-            }
-          }
-        }
-
-        if (data.tomorrowUpdate) {
-          const drvBox = document.getElementById('whatsapp-avail-summary');
-          if (drvBox && 'value' in drvBox) drvBox.value = data.tomorrowUpdate.summary;
-          const fltBox = document.getElementById('whatsapp-fleet-avail-summary');
-          if (fltBox && 'value' in fltBox) fltBox.value = data.tomorrowUpdate.fleetSummary;
-          for (const [stName, count] of Object.entries(data.tomorrowUpdate.driverCounts || {})) {
-            const valEl = document.querySelector(`[data-avail-tomorrow-driver-stat="${stName}"] .text-2xl`);
-            if (valEl) valEl.textContent = String(count);
-          }
-          for (const [stName, count] of Object.entries(data.tomorrowUpdate.fleetCounts || {})) {
-            const valEl = document.querySelector(`[data-avail-tomorrow-fleet-stat="${stName}"] .text-2xl`);
-            if (valEl) valEl.textContent = String(count);
-          }
-        }
-      } catch {
+    try {
+      const res = await fetch('/availability', {
+        method: 'POST',
+        headers: { 'X-Flyvan-Async': '1' },
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
         sel.value = prevVal;
+        syncTriggerLabel(sel);
         if (statusEl) statusEl.textContent = '';
         if (errEl) {
-          errEl.textContent = 'Network error. Please try again.';
+          errEl.textContent = data?.error || 'Could not save availability.';
           errEl.classList.remove('hidden');
         }
-      } finally {
-        sel.disabled = false;
+        return;
       }
+      sel.dataset.prevValue = data.status;
+      sel.value = data.status;
+      syncTriggerLabel(sel);
+      if (statusEl) statusEl.textContent = 'Saved';
+
+      const totalEl = document.querySelector(`[data-avail-day-total="${station}|${day}"]`);
+      if (totalEl) totalEl.textContent = `${data.dayTotal} yes`;
+
+      const row = sel.closest('tr[data-avail-row]');
+      if (row) {
+        const rowSelects = Array.from(row.querySelectorAll('select[data-avail-cell]'));
+        row.setAttribute('data-unconfirmed', rowSelects.some((s) => s.value === 'Unconfirmed') ? '1' : '0');
+        if (sel.getAttribute('data-is-tomorrow') === '1') {
+          row.setAttribute('data-tomorrow', data.status === 'Available' ? '1' : '0');
+        }
+      }
+
+      // Sync other station's cell(s) and parent station Unavailable state on the same page
+      if (data.parentStationUpdate) {
+        const parentSt = data.parentStationUpdate.station;
+        const parentTotalEl = document.querySelector(`[data-avail-day-total="${parentSt}|${day}"]`);
+        if (parentTotalEl) parentTotalEl.textContent = `${data.parentStationUpdate.dayTotal} yes`;
+      }
+      const availWraps = Array.from(document.querySelectorAll('[data-avail-cell-wrap]'));
+      for (const wrap of availWraps) {
+        const wrapStation = wrap.getAttribute('data-station') || '';
+        if (wrapStation === station) continue;
+        if (wrap.getAttribute('data-driver-id') !== driverId || wrap.getAttribute('data-day') !== day) continue;
+        const other = wrap.querySelector('select[data-avail-cell]');
+        const yesOpt = other?.querySelector('option[value="Available"]');
+        const badge = wrap.querySelector('[data-avail-conflict-badge]');
+        if (data.parentStationUpdate && wrapStation === data.parentStationUpdate.station && other) {
+          other.value = data.parentStationUpdate.status;
+          other.dataset.prevValue = data.parentStationUpdate.status;
+          syncTriggerLabel(other);
+          const parentRow = other.closest('tr[data-avail-row]');
+          if (parentRow) {
+            const pSelects = Array.from(parentRow.querySelectorAll('select[data-avail-cell]'));
+            parentRow.setAttribute('data-unconfirmed', pSelects.some((s) => s.value === 'Unconfirmed') ? '1' : '0');
+            if (other.getAttribute('data-is-tomorrow') === '1') {
+              parentRow.setAttribute('data-tomorrow', '0');
+            }
+          }
+        }
+        if (data.status === 'Available') {
+          if (yesOpt && other && other.value !== 'Available') {
+            yesOpt.disabled = true;
+            yesOpt.textContent = 'Yes';
+          }
+          if (badge) {
+            badge.textContent = `@${station}`;
+            badge.classList.remove('hidden');
+          }
+        } else if (wrap.getAttribute('data-has-route-other') !== station) {
+          if (yesOpt) {
+            yesOpt.disabled = false;
+            yesOpt.textContent = 'Yes';
+          }
+          if (badge) {
+            badge.textContent = '';
+            badge.classList.add('hidden');
+          }
+        }
+      }
+
+      if (data.tomorrowUpdate) {
+        const drvBox = document.getElementById('whatsapp-avail-summary');
+        if (drvBox && 'value' in drvBox) drvBox.value = data.tomorrowUpdate.summary;
+        const fltBox = document.getElementById('whatsapp-fleet-avail-summary');
+        if (fltBox && 'value' in fltBox) fltBox.value = data.tomorrowUpdate.fleetSummary;
+        for (const [stName, count] of Object.entries(data.tomorrowUpdate.driverCounts || {})) {
+          const valEl = document.querySelector(`[data-avail-tomorrow-driver-stat="${stName}"] .text-2xl`);
+          if (valEl) valEl.textContent = String(count);
+        }
+        for (const [stName, count] of Object.entries(data.tomorrowUpdate.fleetCounts || {})) {
+          const valEl = document.querySelector(`[data-avail-tomorrow-fleet-stat="${stName}"] .text-2xl`);
+          if (valEl) valEl.textContent = String(count);
+        }
+      }
+    } catch {
+      sel.value = prevVal;
+      syncTriggerLabel(sel);
+      if (statusEl) statusEl.textContent = '';
+      if (errEl) {
+        errEl.textContent = 'Network error. Please try again.';
+        errEl.classList.remove('hidden');
+      }
+    } finally {
+      sel.disabled = false;
+      if (trigger) trigger.disabled = false;
+    }
+  };
+
+  for (const sel of availCells) {
+    sel.dataset.prevValue = sel.value;
+    syncTriggerLabel(sel);
+    sel.addEventListener('change', () => saveAvailCell(sel, sel.value));
+    const wrap = sel.closest('[data-avail-cell-wrap]');
+    const trigger = wrap?.querySelector('button[data-avail-trigger]');
+    trigger?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (trigger.disabled) return;
+      if (activeMenuTrigger === trigger) {
+        closeAvailMenu();
+        return;
+      }
+      closeAvailMenu();
+      activeMenuTrigger = trigger;
+      trigger.setAttribute('aria-expanded', 'true');
+
+      const yesDisabled = Boolean(sel.querySelector('option[value="Available"]')?.disabled);
+      availMenu.innerHTML = '';
+      for (const [val, label] of availChoices) {
+        const optBtn = document.createElement('button');
+        optBtn.type = 'button';
+        optBtn.className = 'avail-menu-opt';
+        optBtn.setAttribute('role', 'option');
+        optBtn.textContent = label;
+        const isSelected = sel.value === val;
+        optBtn.setAttribute('aria-selected', String(isSelected));
+        if (isSelected) optBtn.setAttribute('data-selected', 'true');
+        if (val === 'Available' && yesDisabled) {
+          optBtn.disabled = true;
+        } else {
+          optBtn.addEventListener('click', () => {
+            closeAvailMenu();
+            if (val !== sel.value) {
+              saveAvailCell(sel, val);
+            }
+          });
+        }
+        availMenu.appendChild(optBtn);
+      }
+
+      const rect = trigger.getBoundingClientRect();
+      availMenu.style.minWidth = `${Math.max(rect.width, 108)}px`;
+      availMenu.classList.remove('hidden');
+      const menuRect = availMenu.getBoundingClientRect();
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuRect.width - 8));
+      const openAbove = rect.bottom + menuRect.height + 10 > window.innerHeight && rect.top > menuRect.height + 10;
+      const top = openAbove ? rect.top - menuRect.height - 4 : rect.bottom + 4;
+      availMenu.style.left = `${left}px`;
+      availMenu.style.top = `${top}px`;
     });
+  }
+
+  if (availCells.length > 0) {
+    document.addEventListener('click', (e) => {
+      if (!activeMenuTrigger) return;
+      if (availMenu.contains(e.target) || activeMenuTrigger.contains(e.target)) return;
+      closeAvailMenu();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeAvailMenu();
+    });
+    window.addEventListener('scroll', closeAvailMenu, { passive: true, capture: true });
+    window.addEventListener('resize', closeAvailMenu, { passive: true });
   }
 
   // Filter Pull Driver from Other Station list dynamically when Pull To Station changes

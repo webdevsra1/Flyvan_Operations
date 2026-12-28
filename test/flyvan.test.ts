@@ -970,7 +970,9 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(ottawaOnlyAvail).toContain('data-avail-station="Ottawa"');
     expect(ottawaOnlyAvail).not.toContain('data-avail-station="Pembroke"');
     expect(ottawaOnlyAvail).toContain('disabled=""');
-    expect(ottawaOnlyAvail).toContain('✕ Yes (@Pembroke)');
+    expect(ottawaOnlyAvail).toContain('data-avail-trigger');
+    expect(ottawaOnlyAvail).toContain('<option value="Available" disabled="">Yes</option>');
+    expect(ottawaOnlyAvail).not.toContain('✕ Yes');
     const ottawaPullMatch = ottawaOnlyAvail.match(/data-pull-driver[\s\S]*?<\/select>/);
     expect(ottawaPullMatch?.[0]).toContain('No active drivers at other station');
     expect(ottawaPullMatch?.[0]).not.toContain('Alex Sample · Ottawa');
