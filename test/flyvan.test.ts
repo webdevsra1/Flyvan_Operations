@@ -923,11 +923,20 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(pembAvailHtml).toContain('data-avail-station="Pembroke"');
     expect(pembAvailHtml).toContain('Pull Driver from Other Station');
     expect(pembAvailHtml).toContain('disabled=""');
+    expect(pembAvailHtml).toContain('✕ Yes (@Ottawa)');
 
-    // Admin station tab filter hides the other station section
+    // Admin station tab filter hides the other station section and filters Pull Driver to only the opposite station
     const ottawaOnlyAvail = await (await admin.request(`/availability?day=${weekMon}&station=Ottawa`)).text();
     expect(ottawaOnlyAvail).toContain('data-avail-station="Ottawa"');
     expect(ottawaOnlyAvail).not.toContain('data-avail-station="Pembroke"');
+    const ottawaPullMatch = ottawaOnlyAvail.match(/data-pull-driver[\s\S]*?<\/select>/);
+    expect(ottawaPullMatch?.[0]).toContain('No active drivers at other station');
+    expect(ottawaPullMatch?.[0]).not.toContain('Alex Sample · Ottawa');
+
+    const pembrokeOnlyAvail = await (await admin.request(`/availability?day=${weekMon}&station=Pembroke`)).text();
+    const pembPullMatch = pembrokeOnlyAvail.match(/data-pull-driver[\s\S]*?<\/select>/);
+    expect(pembPullMatch?.[0]).toContain('Alex Sample · Ottawa');
+    expect(pembPullMatch?.[0]).not.toContain('Taylor Grant · Pembroke');
 
     // Compact table batch save ("Save All") still enforces conflict checks on POST
     const batchConflict = await admin.request('/availability', {

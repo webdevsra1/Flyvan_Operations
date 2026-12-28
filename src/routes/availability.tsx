@@ -503,7 +503,9 @@ availabilityRoutes.get('/availability', async (c) => {
                                         selected={current === val}
                                         disabled={val === 'Available' && disableYes}
                                       >
-                                        {text}
+                                        {val === 'Available' && disableYes && otherBookedStation
+                                          ? `✕ Yes (@${otherBookedStation})`
+                                          : text}
                                       </option>
                                     ))}
                                   </select>
@@ -530,45 +532,65 @@ availabilityRoutes.get('/availability', async (c) => {
         </div>
       </Card>
 
-      <Card
-        title="Pull Driver from Other Station"
-        subtitle="Bring a driver from the other station for one day. Marks them Available here and Unavailable at their home station for that date."
-      >
-        <form method="post" action="/availability" class="grid items-end gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <input type="hidden" name="availability" value="Available" />
-          <Field label="Date" required>
-            <select name="date">
-              {days.map((d) => (
-                <option value={d} selected={d === date}>
-                  {d}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Pull To Station" required>
-            <select name="station">
-              {summaryStations.map((s) => (
-                <option value={s}>{s}</option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Driver (from Other Station)" required className="sm:col-span-2">
-            <select name="driver_id">
-              {(summaryStations.length === 1
-                ? drivers.filter((d) => d.station !== summaryStations[0])
-                : drivers
-              ).map((d) => (
-                <option value={String(d.id)}>
-                  {d.name} · {d.station}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <div class="flex justify-end sm:col-span-2 lg:col-span-4">
-            <PrimaryButton label="Add to Station" className="w-full sm:w-auto" />
-          </div>
-        </form>
-      </Card>
+      {(() => {
+        const pullDefaultStation = visibleStations[0];
+        const pullDriverCatalog = drivers.map((d) => ({
+          id: String(d.id),
+          name: d.name,
+          station: d.station,
+        }));
+        const initialOtherDrivers = pullDriverCatalog.filter((d) => d.station !== pullDefaultStation);
+        return (
+          <Card
+            title="Pull Driver from Other Station"
+            subtitle="Bring a driver from the other station for one day. Marks them Available here and Unavailable at their home station for that date."
+          >
+            <form method="post" action="/availability" class="grid items-end gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <input type="hidden" name="availability" value="Available" />
+              <Field label="Date" required>
+                <select name="date">
+                  {days.map((d) => (
+                    <option value={d} selected={d === date}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Pull To Station" required>
+                <select name="station" data-pull-station>
+                  {summaryStations.map((s) => (
+                    <option value={s} selected={s === pullDefaultStation}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Driver (from Other Station)" required className="sm:col-span-2">
+                <select
+                  name="driver_id"
+                  data-pull-driver
+                  data-pull-drivers={JSON.stringify(pullDriverCatalog)}
+                >
+                  {initialOtherDrivers.length === 0 ? (
+                    <option value="" disabled selected>
+                      No active drivers at other station
+                    </option>
+                  ) : (
+                    initialOtherDrivers.map((d) => (
+                      <option value={d.id}>
+                        {d.name} · {d.station}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </Field>
+              <div class="flex justify-end sm:col-span-2 lg:col-span-4">
+                <PrimaryButton label="Add to Station" className="w-full sm:w-auto" />
+              </div>
+            </form>
+          </Card>
+        );
+      })()}
     </Layout>,
   );
 });

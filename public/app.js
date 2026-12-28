@@ -532,13 +532,19 @@
           const yesOpt = other.querySelector('option[value="Available"]');
           const badge = other.parentElement?.querySelector('[data-avail-conflict-badge]');
           if (data.status === 'Available') {
-            if (yesOpt && other.value !== 'Available') yesOpt.disabled = true;
+            if (yesOpt && other.value !== 'Available') {
+              yesOpt.disabled = true;
+              yesOpt.textContent = `✕ Yes (@${station})`;
+            }
             if (badge) {
               badge.textContent = `@${station}`;
               badge.classList.remove('hidden');
             }
           } else if (other.getAttribute('data-has-route-other') !== station) {
-            if (yesOpt) yesOpt.disabled = false;
+            if (yesOpt) {
+              yesOpt.disabled = false;
+              yesOpt.textContent = 'Yes';
+            }
             if (badge) {
               badge.textContent = '';
               badge.classList.add('hidden');
@@ -571,6 +577,40 @@
         sel.disabled = false;
       }
     });
+  }
+
+  // Filter Pull Driver from Other Station list dynamically when Pull To Station changes
+  const pullStationSel = document.querySelector('select[data-pull-station]');
+  const pullDriverSel = document.querySelector('select[data-pull-driver]');
+  if (pullStationSel && pullDriverSel) {
+    let catalog = [];
+    try {
+      catalog = JSON.parse(pullDriverSel.getAttribute('data-pull-drivers') || '[]');
+    } catch {
+      catalog = [];
+    }
+    const syncPullDrivers = () => {
+      const targetStation = pullStationSel.value;
+      const filtered = catalog.filter((d) => d.station !== targetStation);
+      pullDriverSel.innerHTML = '';
+      if (filtered.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'No active drivers at other station';
+        opt.disabled = true;
+        opt.selected = true;
+        pullDriverSel.appendChild(opt);
+        return;
+      }
+      for (const d of filtered) {
+        const opt = document.createElement('option');
+        opt.value = d.id;
+        opt.textContent = `${d.name} · ${d.station}`;
+        pullDriverSel.appendChild(opt);
+      }
+    };
+    pullStationSel.addEventListener('change', syncPullDrivers);
+    syncPullDrivers();
   }
 
   // Live driver search, quick filter chips, header sorting, expand toggle & inline Status/Insurance auto-save on /drivers
