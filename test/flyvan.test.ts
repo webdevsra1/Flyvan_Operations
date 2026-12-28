@@ -461,7 +461,7 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(sinRevealRes.status).toBe(200);
     expect(await sinRevealRes.text()).toContain('123456789');
 
-    // 7. Own-van onboarding path (driver 2, Pembroke) -> only 1 signature stored
+    // 7. Own-van onboarding path (driver 2, Pembroke) -> stores both Driver & Vehicle Rental agreements
     const inv2Res = await admin.request('/drivers/2/invite', {
       method: 'POST',
       form: { contract_1: 'yes' },
@@ -500,7 +500,7 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect((await admin.request('/drivers/2/approve', { method: 'POST' })).status).toBe(302);
 
     const drv2Html = await (await admin.request('/drivers?station=Pembroke')).text();
-    expect(drv2Html).toContain('Signed Documents (1)');
+    expect(drv2Html).toContain('Signed Documents (2)');
     expect(drv2Html).toContain('DEMO123');
     expect(drv2Html).toContain('TG01');
 
@@ -1088,7 +1088,7 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect(pembDispatchOwnHtml).toContain('2299 - Taylor Grant (T2002) - TG01');
     expect(pembDispatchOwnHtml).toContain('TG01 · Own van');
 
-    // Second own-van driver with same TG initials gets TG02, then deleting removes TG02 from Fleet
+    // Second own-van driver with same TG initials gets TG02, requires Rental contract too, supports Cargo + 1-day override + loaned billing
     await admin.request('/drivers', {
       method: 'POST',
       form: { name: 'Tyler Green', driver_code: 'T2099', station: 'Pembroke', status: 'Active' },
@@ -1102,44 +1102,206 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
       method: 'POST',
       form: { name: 'Tyler Green', driver_code: 'T2099' },
     });
-    const tg2Fd = new FormData();
-    for (const [k, v] of Object.entries({
-      name: 'Tyler Green',
-      driver_code: 'T2099',
-      street: '789 Oak Ave',
-      city: 'Pembroke',
-      province: 'ON',
-      postal: 'K8A 1A1',
-      phone: '6135550199',
-      email: 'tyler@example.test',
-      vehicle_choice: 'own',
-      van_make: 'Ram',
-      van_model: 'ProMaster',
-      van_year: '2024',
-      plate: 'TG02PLT',
-      work_declaration: 'accepted',
-      signature_name: 'Tyler Green',
-      signature_consent: 'accepted',
-      contract_1: 'reviewed',
-    })) {
-      tg2Fd.set(k, v);
-    }
-    tg2Fd.set('registration', new File([TINY_PNG], 'reg2.png', { type: 'image/png' }));
-    expect((await driverClient.request(invTg2Path, { method: 'POST', multipart: tg2Fd })).status).toBe(302);
+    const buildTg2Fd = (withRentalContract: boolean) => {
+      const fd = new FormData();
+      const fields: Record<string, string> = {
+        name: 'Tyler Green',
+        driver_code: 'T2099',
+        street: '789 Oak Ave',
+        city: 'Pembroke',
+        province: 'ON',
+        postal: 'K8A 1A1',
+        phone: '6135550199',
+        email: 'tyler@example.test',
+        vehicle_choice: 'own',
+        van_type: 'Cargo',
+        van_make: 'Ram',
+        van_model: 'ProMaster',
+        van_year: '2024',
+        plate: 'TG02PLT',
+        work_declaration: 'accepted',
+        signature_name: 'Tyler Green',
+        signature_consent: 'accepted',
+        contract_1: 'reviewed',
+      };
+      if (withRentalContract) fields.contract_2 = 'reviewed';
+      for (const [k, v] of Object.entries(fields)) fd.set(k, v);
+      fd.set('registration', new File([TINY_PNG], 'reg2.png', { type: 'image/png' }));
+      return fd;
+    };
+
+    // Own-van driver must still review Vehicle Rental Agreement when invited
+    const tg2MissingRental = await driverClient.request(invTg2Path, { method: 'POST', multipart: buildTg2Fd(false) });
+    expect(tg2MissingRental.status).toBe(400);
+    expect(await tg2MissingRental.text()).toContain('Tick the review checkbox');
+
+    expect((await driverClient.request(invTg2Path, { method: 'POST', multipart: buildTg2Fd(true) })).status).toBe(302);
     expect((await admin.request('/drivers/5/approve', { method: 'POST' })).status).toBe(302);
     const fleetWithTg2 = await (await admin.request('/fleet')).text();
     expect(fleetWithTg2).toContain('TG01');
     expect(fleetWithTg2).toContain('TG02');
+    expect(fleetWithTg2).toContain('Cargo');
 
-    // Marking Taylor Grant Quit removes TG01 from Fleet; deleting Tyler Green removes TG02 from Fleet
+    // Fleet Available / Unavailable toggle blocks Dispatch assignment & renders Red tile
+    const markUnavailRes = await admin.request('/fleet/1/availability', {
+      method: 'POST',
+      form: { available: '0' },
+    });
+    expect(markUnavailRes.status).toBe(302);
+    const fleetUnavailHtml = await (await admin.request('/fleet')).text();
+    expect(fleetUnavailHtml).toContain('border-l-rose-400');
+    expect(fleetUnavailHtml).toContain('Unavailable · Mark Available');
+
+    const assignUnavailVan = await admin.request('/dispatch', {
+      method: 'POST',
+      form: {
+        day: weekMon,
+        station: 'Ottawa',
+        route: 'OTTA1999',
+        wave: 'Wave 1',
+        parcels: '40',
+        driver_id: '1',
+        van_id: '1',
+      },
+    });
+    expect(decodeURIComponent(assignUnavailVan.headers.get('location') ?? '')).toContain('available van');
+
+    await admin.request('/fleet/1/availability', {
+      method: 'POST',
+      form: { available: '1' },
+    });
+
+    // Driver-owned 1-day manual availability override + Flyvan Fleet Availability card + borrowed van post-WSIB billing
+    const tomorrowDay = offsetDay(today, 1);
+    const availBeforeOverride = await (await admin.request('/availability')).text();
+    expect(availBeforeOverride).toContain(`Flyvan Driver Availability · ${tomorrowDay}`);
+    expect(availBeforeOverride).toContain(`Flyvan Fleet Availability · ${tomorrowDay}`);
+    expect(availBeforeOverride).not.toContain('• TG02');
+
+    // Mark TG02 manually Available for tomorrow (1 day) and for Tuesday (dispatch day)
+    expect(
+      (
+        await admin.request('/fleet/owned/5/availability', {
+          method: 'POST',
+          form: { day: tomorrowDay, status: 'Available' },
+        })
+      ).status,
+    ).toBe(302);
+    expect(
+      (
+        await admin.request('/fleet/owned/5/availability', {
+          method: 'POST',
+          form: { day: tue, status: 'Available' },
+        })
+      ).status,
+    ).toBe(302);
+
+    const availAfterOverride = await (await admin.request('/availability')).text();
+    expect(availAfterOverride).toContain('• TG02');
+    expect(availAfterOverride).not.toContain('• TG02 · Cargo');
+
+    // Assign Taylor Grant (driver 2, Pembroke) to borrow Tyler Green's TG02 (driver 5, Cargo $75) on Tuesday
+    const borrowDispatchRes = await admin.request('/dispatch', {
+      method: 'POST',
+      form: {
+        day: tue,
+        station: 'Pembroke',
+        route: 'PEMB2301',
+        wave: 'Wave 1',
+        parcels: '65',
+        duration: '4:00 hrs',
+        driver_id: '2',
+        van_id: 'drv-van-5',
+      },
+    });
+    expect(borrowDispatchRes.status).toBe(302);
+    const pembBorrowedHtml = await (await admin.request(`/dispatch?day=${tue}&station=Pembroke`)).text();
+    expect(pembBorrowedHtml).toContain('2301 - Taylor Grant (T2002) - TG02');
+
+    // Borrower (Taylor Grant) gets 1 Cargo day suggested on /invoices
+    const borrowerInvHtml = await (await admin.request(`/invoices?week=${weekMon}&driver=2`)).text();
+    expect(borrowerInvHtml).toContain('name="cargo_days"');
+
+    // Owner (Tyler Green) has no Intelcom PDF but automatically appears in /invoices with $0.00 + $75.00 post-WSIB loaned van credit
+    const ownerInvHtml = await (await admin.request(`/invoices?week=${weekMon}&driver=5`)).text();
+    expect(ownerInvHtml).toContain('Loaned TG02 (Cargo) · 1 day');
+    expect(ownerInvHtml).toContain('value="0.00"');
+    expect(ownerInvHtml).toContain('value="75.00"');
+    expect(ownerInvHtml).toContain('Loaned van pending');
+
+    const saveOwnerInv = await admin.request('/invoices', {
+      method: 'POST',
+      form: {
+        driver_id: '5',
+        week_start: weekMon,
+        source_driver_code: 'T2099',
+        intelcom_dollars: '0.00',
+        commission_percent: '15.00',
+        mini_days: '0',
+        cargo_days: '0',
+        electric_days: '0',
+        mini_rate: '60.00',
+        cargo_rate: '75.00',
+        electric_rate: '90.00',
+        other_deductions: '0.00',
+        additions: '0.00',
+        van_rental_credit: '75.00',
+        notes: 'Loaned TG02 payout',
+        review_status: 'yes',
+      },
+    });
+    expect(decodeURIComponent(saveOwnerInv.headers.get('location') ?? '')).toContain('Weekly calculation saved');
+
+    const ownerInvAfterHtml = await (await admin.request(`/invoices?week=${weekMon}&driver=5`)).text();
+    expect(ownerInvAfterHtml).toContain('Current calculated net pay: <strong class="text-base text-brand-700">$75.00</strong>');
+    const ownerInvPdfLink = ownerInvAfterHtml.match(/\/invoices\/(\d+)\.pdf/)?.[1];
+    expect(ownerInvPdfLink).toBeTruthy();
+    const ownerInvDetailHtml = await (await admin.request(`/invoices/${ownerInvPdfLink}`)).text();
+    expect(ownerInvDetailHtml).toContain(`Van rental (${tue.slice(5)})`);
+    expect(ownerInvDetailHtml).toContain('$75.00');
+    expect(ownerInvDetailHtml).not.toContain('Taylor Grant');
+    const ownerInvPdf = await admin.request(`/invoices/${ownerInvPdfLink}.pdf`);
+    expect(ownerInvPdf.status).toBe(200);
+    expect(ownerInvPdf.headers.get('content-type')).toBe('application/pdf');
+    const ownerPdfText = await extractFirstPageLayoutText(new Uint8Array(await ownerInvPdf.arrayBuffer()));
+    expect(ownerPdfText).toContain(`Van rental (${tue.slice(5)})`);
+    expect(ownerPdfText).toContain('$75.00');
+    expect(ownerPdfText).not.toContain('Taylor Grant');
+
+    // Marking Taylor Grant & Tyler Green Quit removes TG01 and TG02 from Fleet
     await admin.request('/drivers/2/quick', {
       method: 'POST',
       form: { status: 'Quit', insurance: 'Added' },
     });
-    await admin.request('/drivers/5/delete', { method: 'POST' });
-    const fleetAfterQuitAndDel = await (await admin.request('/fleet')).text();
-    expect(fleetAfterQuitAndDel).not.toContain('TG01');
-    expect(fleetAfterQuitAndDel).not.toContain('TG02');
+    await admin.request('/drivers/5/quick', {
+      method: 'POST',
+      form: { status: 'Quit', insurance: 'Added' },
+    });
+    const fleetAfterQuit = await (await admin.request('/fleet')).text();
+    expect(fleetAfterQuit).not.toContain('TG01');
+    expect(fleetAfterQuit).not.toContain('TG02');
+
+    // Adding an own van directly via Fleet for a new driver without history, then deleting removes it from Fleet
+    await admin.request('/drivers', {
+      method: 'POST',
+      form: { name: 'Toby Grant', driver_code: 'T2088', station: 'Pembroke', status: 'Active' },
+    });
+    const ownFleetFd = new FormData();
+    ownFleetFd.set('ownership', 'Own');
+    ownFleetFd.set('driver_id', '6');
+    ownFleetFd.set('vehicle_type', 'Electric');
+    ownFleetFd.set('year', '2025');
+    ownFleetFd.set('make', 'Ford');
+    ownFleetFd.set('model', 'E-Transit');
+    ownFleetFd.set('plate', 'TG03PLT');
+    expect((await admin.request('/fleet', { method: 'POST', multipart: ownFleetFd })).status).toBe(302);
+    const fleetWithTg3 = await (await admin.request('/fleet')).text();
+    expect(fleetWithTg3).toContain('TG03');
+    expect(fleetWithTg3).toContain('Electric');
+
+    await admin.request('/drivers/6/delete', { method: 'POST' });
+    const fleetAfterDel = await (await admin.request('/fleet')).text();
+    expect(fleetAfterDel).not.toContain('TG03');
 
     // Verify audit log recorded SIN reveal & invoice approval
     const auditHtml = await (await admin.request('/audit')).text();

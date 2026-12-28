@@ -28,11 +28,14 @@ export async function ensureSchema(db: D1Database): Promise<void> {
       await db.batch(statements.map((stmt) => db.prepare(stmt)));
     }
 
-    // Idempotently keep existing databases aligned with fleet.active, drivers.contracts_emailed_at, driver_vehicles.van_name, and lookup indexes
-    const [fleetCols, driverCols, vehicleCols] = await db.batch([
+    // Idempotently keep existing databases aligned with fleet, driver_vehicles, dispatch, and invoice columns
+    const [fleetCols, driverCols, vehicleCols, routeCols, eventCols, invoiceCols] = await db.batch([
       db.prepare('PRAGMA table_info(fleet)'),
       db.prepare('PRAGMA table_info(drivers)'),
       db.prepare('PRAGMA table_info(driver_vehicles)'),
+      db.prepare('PRAGMA table_info(routes)'),
+      db.prepare('PRAGMA table_info(route_events)'),
+      db.prepare('PRAGMA table_info(invoice_checks)'),
     ]);
     const fleetColNames = new Set((fleetCols.results as { name: string }[]).map((col) => col.name));
     const hasActive = fleetColNames.has('active');
@@ -40,10 +43,16 @@ export async function ensureSchema(db: D1Database): Promise<void> {
       (col) => col.name === 'contracts_emailed_at',
     );
     const vehicleColNames = new Set((vehicleCols.results as { name: string }[]).map((col) => col.name));
+    const routeColNames = new Set((routeCols.results as { name: string }[]).map((col) => col.name));
+    const eventColNames = new Set((eventCols.results as { name: string }[]).map((col) => col.name));
+    const invoiceColNames = new Set((invoiceCols.results as { name: string }[]).map((col) => col.name));
     const hasVanName = vehicleColNames.has('van_name');
     const upgrades: D1PreparedStatement[] = [];
     if (!hasActive) {
       upgrades.push(db.prepare('ALTER TABLE fleet ADD COLUMN active INTEGER NOT NULL DEFAULT 1'));
+    }
+    if (!fleetColNames.has('available')) {
+      upgrades.push(db.prepare('ALTER TABLE fleet ADD COLUMN available INTEGER NOT NULL DEFAULT 1'));
     }
     if (!fleetColNames.has('rental_start_date')) {
       upgrades.push(db.prepare('ALTER TABLE fleet ADD COLUMN rental_start_date TEXT'));
@@ -69,18 +78,45 @@ export async function ensureSchema(db: D1Database): Promise<void> {
     if (!hasVanName) {
       upgrades.push(db.prepare('ALTER TABLE driver_vehicles ADD COLUMN van_name TEXT'));
     }
+    if (!vehicleColNames.has('vehicle_type')) {
+      upgrades.push(db.prepare("ALTER TABLE driver_vehicles ADD COLUMN vehicle_type TEXT NOT NULL DEFAULT 'Mini'"));
+    }
     if (!vehicleColNames.has('insurance_expiry')) {
       upgrades.push(db.prepare('ALTER TABLE driver_vehicles ADD COLUMN insurance_expiry TEXT'));
     }
     if (!vehicleColNames.has('safety_expiry')) {
       upgrades.push(db.prepare('ALTER TABLE driver_vehicles ADD COLUMN safety_expiry TEXT'));
     }
+    if (!routeColNames.has('borrowed_van_driver_id')) {
+      upgrades.push(db.prepare('ALTER TABLE routes ADD COLUMN borrowed_van_driver_id INTEGER REFERENCES drivers(id) ON DELETE SET NULL'));
+    }
+    if (!eventColNames.has('recipient_borrowed_van_driver_id')) {
+      upgrades.push(
+        db.prepare('ALTER TABLE route_events ADD COLUMN recipient_borrowed_van_driver_id INTEGER REFERENCES drivers(id) ON DELETE SET NULL'),
+      );
+    }
+    if (!invoiceColNames.has('van_rental_credit_cents')) {
+      upgrades.push(db.prepare('ALTER TABLE invoice_checks ADD COLUMN van_rental_credit_cents INTEGER NOT NULL DEFAULT 0'));
+    }
+    upgrades.push(
+      db.prepare(
+        `CREATE TABLE IF NOT EXISTS driver_van_overrides (
+           driver_id INTEGER NOT NULL REFERENCES drivers(id) ON DELETE CASCADE,
+           day TEXT NOT NULL,
+           status TEXT NOT NULL CHECK (status IN ('Available', 'Unavailable')),
+           updated_at TEXT NOT NULL,
+           updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+           PRIMARY KEY (driver_id, day)
+         )`,
+      ),
+    );
     upgrades.push(db.prepare('CREATE INDEX IF NOT EXISTS idx_routes_day_driver ON routes(day, driver_id)'));
     upgrades.push(db.prepare('CREATE INDEX IF NOT EXISTS idx_availability_day_driver ON availability(day, driver_id)'));
     await db.batch(upgrades);
 
-    // Normalize legacy 'Unknown' contract state to 'No' and backfill van_name for approved own-van drivers
+    // Normalize legacy 'Unknown' contract state to 'No', backfill vehicle_type & van_name for approved own-van drivers
     await db.prepare("UPDATE drivers SET contract = 'No' WHERE contract = 'Unknown'").run();
+    await db.prepare("UPDATE driver_vehicles SET vehicle_type = 'Mini' WHERE vehicle_type IS NULL OR TRIM(vehicle_type) = ''").run();
     await db.prepare(
       `UPDATE driver_vehicles
        SET van_name = NULL

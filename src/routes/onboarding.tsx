@@ -2,8 +2,10 @@ import { Hono } from 'hono';
 import {
   PROVINCES,
   SIGNATURE_CONSENT_TEXT,
+  VEHICLE_TYPES,
   WORK_DECLARATION_TEXT,
   dayNow,
+  type VehicleType,
 } from '../lib/constants';
 import { sealText, sealToR2, sha256Hex, unsealFromR2 } from '../lib/crypto';
 import {
@@ -394,6 +396,7 @@ interface FormValues {
   phone: string;
   email: string;
   vehicle_choice: string;
+  van_type: string;
   van_make: string;
   van_model: string;
   van_year: string;
@@ -565,6 +568,15 @@ function renderOnboardingForm(
               </div>
 
               <div id="own-van-fields" class={`grid gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2 ${values.vehicle_choice === 'own' ? '' : 'hidden'}`}>
+                <Field label="Vehicle Type" required>
+                  <select name="van_type" data-own-required="1">
+                    {VEHICLE_TYPES.map((vt) => (
+                      <option value={vt} selected={values.van_type === vt}>
+                        {vt}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
                 <Field label="Van Make" required>
                   <input name="van_make" type="text" maxlength={60} value={values.van_make} data-own-required="1" />
                 </Field>
@@ -670,10 +682,12 @@ function renderOnboardingForm(
                 })}
 
                 {rentalDocs.length > 0 && (
-                  <div id="rental-contracts" class={`space-y-3 rounded-xl border border-brand-200 bg-brand-50/50 p-4 ${values.vehicle_choice === 'rental' ? '' : 'hidden'}`}>
+                  <div id="rental-contracts" class="space-y-3 rounded-xl border border-brand-200 bg-brand-50/50 p-4">
                     <div>
                       <h3 class="text-sm font-bold text-brand-900">Flyvan Vehicle Rental Agreement</h3>
-                      <p class="text-xs text-slate-600">Required when selecting a Flyvan van. Daily rates are listed inside the agreement.</p>
+                      <p class="text-xs text-slate-600">
+                        Required for all drivers (applies whenever you use a Flyvan company or rental van). Daily rates are listed inside the agreement.
+                      </p>
                     </div>
                     {rentalDocs.map((d) => {
                       const previewPages = contractPreviews.get(d.id) ?? [];
@@ -725,6 +739,7 @@ function renderOnboardingForm(
                               type="checkbox"
                               name={`contract_${d.id}`}
                               value="reviewed"
+                              required
                               checked={values.reviewedIds.has(d.id)}
                             />
                             <span>I have reviewed and agree to {d.title}</span>
@@ -874,6 +889,7 @@ onboardingRoutes.get('/onboard/:token', async (c) => {
         phone: '',
         email: '',
         vehicle_choice: '',
+        van_type: 'Mini',
         van_make: '',
         van_model: '',
         van_year: '',
@@ -915,6 +931,7 @@ onboardingRoutes.post('/onboard/:token', async (c) => {
     }
   }
 
+  const vanTypeRaw = str('van_type') || 'Mini';
   const values: FormValues = {
     name: str('name'),
     driver_code: str('driver_code'),
@@ -926,6 +943,7 @@ onboardingRoutes.post('/onboard/:token', async (c) => {
     phone: str('phone'),
     email: str('email'),
     vehicle_choice: str('vehicle_choice'),
+    van_type: VEHICLE_TYPES.includes(vanTypeRaw as VehicleType) ? vanTypeRaw : 'Mini',
     van_make: str('van_make'),
     van_model: str('van_model'),
     van_year: str('van_year'),
@@ -1013,8 +1031,13 @@ onboardingRoutes.post('/onboard/:token', async (c) => {
 
   let registrationPhoto: ParsedPhoto | null = null;
   let validYear: number | null = null;
+  let ownVanType: VehicleType = 'Mini';
   if (values.vehicle_choice === 'own') {
     validYear = validYearForVehicle(values.van_year);
+    if (!VEHICLE_TYPES.includes(vanTypeRaw as VehicleType)) {
+      return fail('Select a valid vehicle type for your van.');
+    }
+    ownVanType = vanTypeRaw as VehicleType;
     if (
       !values.van_make ||
       values.van_make.length > 60 ||
@@ -1036,7 +1059,7 @@ onboardingRoutes.post('/onboard/:token', async (c) => {
     }
   }
 
-  const applicableContracts = contracts.filter((d) => d.kind !== 'rental' || values.vehicle_choice === 'rental');
+  const applicableContracts = contracts;
   if (applicableContracts.length > 0) {
     const unreviewed = applicableContracts.filter((d) => !values.reviewedIds.has(d.id));
     if (unreviewed.length > 0) {
@@ -1171,10 +1194,11 @@ onboardingRoutes.post('/onboard/:token', async (c) => {
 
     statements.push(
       c.env.DB.prepare(
-        "INSERT INTO driver_vehicles (driver_id, stage, choice, make, model, year, plate, format, r2_key) VALUES (?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO driver_vehicles (driver_id, stage, choice, vehicle_type, make, model, year, plate, format, r2_key) VALUES (?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)",
       ).bind(
         invite.driver_id,
         values.vehicle_choice,
+        values.vehicle_choice === 'own' ? ownVanType : 'Mini',
         registrationPhoto ? values.van_make : null,
         registrationPhoto ? values.van_model : null,
         registrationPhoto ? validYear : null,

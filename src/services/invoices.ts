@@ -1,4 +1,10 @@
-import { DEFAULT_COMMISSION_BPS, offsetDay, type Station } from '../lib/constants';
+import {
+  DEFAULT_COMMISSION_BPS,
+  VEHICLE_DAILY_RATES_CENTS,
+  offsetDay,
+  type Station,
+  type VehicleType,
+} from '../lib/constants';
 
 export interface InvoiceMathInput {
   intelcom_cents: number;
@@ -11,6 +17,7 @@ export interface InvoiceMathInput {
   electric_rate_cents: number;
   other_deductions_cents: number;
   additions_cents: number;
+  van_rental_credit_cents?: number;
 }
 
 export interface InvoiceCalculation {
@@ -18,6 +25,7 @@ export interface InvoiceCalculation {
   vans: number;
   beforeWsib: number;
   wsib: number;
+  vanRentalCredit: number;
   payable: number;
 }
 
@@ -29,12 +37,14 @@ export function invoiceMath(row: InvoiceMathInput): InvoiceCalculation {
     row.electric_days * row.electric_rate_cents;
   const beforeWsib = row.intelcom_cents - flyvan - vans - row.other_deductions_cents + row.additions_cents;
   const wsib = Math.round(Math.max(0, beforeWsib) * 0.02);
+  const vanRentalCredit = row.van_rental_credit_cents ?? 0;
   return {
     flyvan,
     vans,
     beforeWsib,
     wsib,
-    payable: beforeWsib - wsib,
+    vanRentalCredit,
+    payable: beforeWsib - wsib + vanRentalCredit,
   };
 }
 
@@ -55,6 +65,7 @@ export interface InvoiceRow extends InvoiceMathInput {
   address: string;
   source_pdf_r2_key?: string | null;
   generated_pdf_r2_key?: string | null;
+  loaned_van_dates?: string[];
 }
 
 export interface InvoicePresentation {
@@ -80,6 +91,12 @@ export function invoicePresentation(row: InvoiceRow): InvoicePresentation {
   const weekNumber = 1 + Math.round((thursday.getTime() - firstThursday.getTime()) / 604800000);
   const date = (row.finalized_at || row.recorded_at || new Date().toISOString()).slice(0, 10);
   const quantity = row.parcel_count === null || row.parcel_count === undefined ? '—' : String(row.parcel_count);
+  const loanedDates = row.loaned_van_dates ?? [];
+  const loanedLabel =
+    loanedDates.length > 0
+      ? `Van rental (${loanedDates.map((d) => d.slice(5)).join(', ')})`
+      : 'Van rental earnings';
+  const loanedQty: number | string = loanedDates.length > 0 ? loanedDates.length : '';
   const charges: Array<[string, number | string, number]> = [
     ['Mini van', row.mini_days, -row.mini_days * row.mini_rate_cents],
     ['Cargo van', row.cargo_days, -row.cargo_days * row.cargo_rate_cents],
@@ -87,6 +104,7 @@ export function invoicePresentation(row: InvoiceRow): InvoicePresentation {
     ['Other deductions', '', -row.other_deductions_cents],
     ['Additions', '', row.additions_cents],
     ['WSIB (2%)', '', -m.wsib],
+    [loanedLabel, loanedQty, m.vanRentalCredit],
   ];
   const nonZeroCharges = charges.filter(([, , amount]) => amount !== 0);
   return {
@@ -122,32 +140,47 @@ export async function assignedVanDays(
     Electric: new Set(),
   };
 
-  const assigned = await db
-    .prepare(
-      `SELECT r.day, f.vehicle_type
-       FROM routes r
-       JOIN fleet f ON f.id = r.van_id
-       WHERE r.driver_id = ? AND r.station = ? AND r.day BETWEEN ? AND ? AND f.ownership IN ('Company', 'Rental')`,
-    )
-    .bind(driverId, station, weekStartDay, end)
-    .all<{ day: string; vehicle_type: 'Mini' | 'Cargo' | 'Electric' }>();
+  const [assignedRes, borrowedRes, splitRes, borrowedSplitRes] = await db.batch([
+    db
+      .prepare(
+        `SELECT r.day, f.vehicle_type
+         FROM routes r
+         JOIN fleet f ON f.id = r.van_id
+         WHERE r.driver_id = ? AND r.station = ? AND r.day BETWEEN ? AND ? AND f.ownership IN ('Company', 'Rental')`,
+      )
+      .bind(driverId, station, weekStartDay, end),
+    db
+      .prepare(
+        `SELECT r.day, COALESCE(dv.vehicle_type, 'Mini') AS vehicle_type
+         FROM routes r
+         JOIN driver_vehicles dv ON dv.driver_id = r.borrowed_van_driver_id AND dv.stage = 'approved' AND dv.choice = 'own'
+         WHERE r.driver_id = ? AND r.station = ? AND r.day BETWEEN ? AND ?
+           AND r.borrowed_van_driver_id IS NOT NULL AND r.borrowed_van_driver_id != r.driver_id`,
+      )
+      .bind(driverId, station, weekStartDay, end),
+    db
+      .prepare(
+        `SELECT e.day, f.vehicle_type
+         FROM route_events e
+         JOIN fleet f ON f.id = e.recipient_van_id
+         WHERE e.recipient_id = ? AND e.station = ? AND e.day BETWEEN ? AND ? AND e.kind = 'Split' AND f.ownership IN ('Company', 'Rental')`,
+      )
+      .bind(driverId, station, weekStartDay, end),
+    db
+      .prepare(
+        `SELECT e.day, COALESCE(dv.vehicle_type, 'Mini') AS vehicle_type
+         FROM route_events e
+         JOIN driver_vehicles dv ON dv.driver_id = e.recipient_borrowed_van_driver_id AND dv.stage = 'approved' AND dv.choice = 'own'
+         WHERE e.recipient_id = ? AND e.station = ? AND e.day BETWEEN ? AND ? AND e.kind = 'Split'
+           AND e.recipient_borrowed_van_driver_id IS NOT NULL AND e.recipient_borrowed_van_driver_id != e.recipient_id`,
+      )
+      .bind(driverId, station, weekStartDay, end),
+  ]);
 
-  for (const r of assigned.results) {
-    days[r.vehicle_type]?.add(r.day);
-  }
-
-  const split = await db
-    .prepare(
-      `SELECT e.day, f.vehicle_type
-       FROM route_events e
-       JOIN fleet f ON f.id = e.recipient_van_id
-       WHERE e.recipient_id = ? AND e.station = ? AND e.day BETWEEN ? AND ? AND e.kind = 'Split' AND f.ownership IN ('Company', 'Rental')`,
-    )
-    .bind(driverId, station, weekStartDay, end)
-    .all<{ day: string; vehicle_type: 'Mini' | 'Cargo' | 'Electric' }>();
-
-  for (const r of split.results) {
-    days[r.vehicle_type]?.add(r.day);
+  for (const res of [assignedRes, borrowedRes, splitRes, borrowedSplitRes]) {
+    for (const r of res.results as { day: string; vehicle_type: VehicleType }[]) {
+      days[r.vehicle_type]?.add(r.day);
+    }
   }
 
   return {
@@ -170,7 +203,7 @@ export async function crossStationVanDays(
   weekStartDay: string,
 ): Promise<CrossStationVanDay[]> {
   const end = offsetDay(weekStartDay, 6);
-  const [assignedRes, splitRes] = await db.batch([
+  const [assignedRes, borrowedRes, splitRes, borrowedSplitRes] = await db.batch([
     db
       .prepare(
         `SELECT r.day, r.station, f.vehicle_type
@@ -181,10 +214,28 @@ export async function crossStationVanDays(
       .bind(driverId, homeStation, weekStartDay, end),
     db
       .prepare(
+        `SELECT r.day, r.station, COALESCE(dv.vehicle_type, 'Mini') AS vehicle_type
+         FROM routes r
+         JOIN driver_vehicles dv ON dv.driver_id = r.borrowed_van_driver_id AND dv.stage = 'approved' AND dv.choice = 'own'
+         WHERE r.driver_id = ? AND r.station != ? AND r.day BETWEEN ? AND ?
+           AND r.borrowed_van_driver_id IS NOT NULL AND r.borrowed_van_driver_id != r.driver_id`,
+      )
+      .bind(driverId, homeStation, weekStartDay, end),
+    db
+      .prepare(
         `SELECT e.day, e.station, f.vehicle_type
          FROM route_events e
          JOIN fleet f ON f.id = e.recipient_van_id
          WHERE e.recipient_id = ? AND e.station != ? AND e.day BETWEEN ? AND ? AND e.kind = 'Split' AND f.ownership IN ('Company', 'Rental')`,
+      )
+      .bind(driverId, homeStation, weekStartDay, end),
+    db
+      .prepare(
+        `SELECT e.day, e.station, COALESCE(dv.vehicle_type, 'Mini') AS vehicle_type
+         FROM route_events e
+         JOIN driver_vehicles dv ON dv.driver_id = e.recipient_borrowed_van_driver_id AND dv.stage = 'approved' AND dv.choice = 'own'
+         WHERE e.recipient_id = ? AND e.station != ? AND e.day BETWEEN ? AND ? AND e.kind = 'Split'
+           AND e.recipient_borrowed_van_driver_id IS NOT NULL AND e.recipient_borrowed_van_driver_id != e.recipient_id`,
       )
       .bind(driverId, homeStation, weekStartDay, end),
   ]);
@@ -193,7 +244,9 @@ export async function crossStationVanDays(
   const out: CrossStationVanDay[] = [];
   for (const row of [
     ...(assignedRes.results as CrossStationVanDay[]),
+    ...(borrowedRes.results as CrossStationVanDay[]),
     ...(splitRes.results as CrossStationVanDay[]),
+    ...(borrowedSplitRes.results as CrossStationVanDay[]),
   ]) {
     const key = `${row.day}|${row.station}|${row.vehicle_type}`;
     if (seen.has(key)) continue;
@@ -202,4 +255,115 @@ export async function crossStationVanDays(
   }
   out.sort((a, b) => a.day.localeCompare(b.day) || a.station.localeCompare(b.station));
   return out;
+}
+
+export interface LoanedVanCreditSummary {
+  driverId: number;
+  driverName: string;
+  driverCode: string;
+  station: Station;
+  vanName: string;
+  vehicleType: VehicleType;
+  days: number;
+  dates: string[];
+  creditCents: number;
+  summary: string;
+}
+
+export async function loanedVanCreditsForWeek(
+  db: D1Database,
+  weekStartDay: string,
+): Promise<Map<number, LoanedVanCreditSummary>> {
+  const end = offsetDay(weekStartDay, 6);
+  const rows = (
+    await db
+      .prepare(
+        `SELECT u.owner_id AS driver_id,
+                d.name AS driver_name,
+                d.driver_code,
+                d.station,
+                COALESCE(dv.van_name, d.name || ' Own Van') AS van_name,
+                COALESCE(dv.vehicle_type, 'Mini') AS vehicle_type,
+                GROUP_CONCAT(u.day) AS day_list,
+                COUNT(*) AS days
+         FROM (
+           SELECT r.borrowed_van_driver_id AS owner_id, r.day
+           FROM routes r
+           WHERE r.day BETWEEN ? AND ?
+             AND r.borrowed_van_driver_id IS NOT NULL
+             AND r.borrowed_van_driver_id != r.driver_id
+           UNION
+           SELECT e.recipient_borrowed_van_driver_id AS owner_id, e.day
+           FROM route_events e
+           WHERE e.day BETWEEN ? AND ?
+             AND e.kind = 'Split'
+             AND e.recipient_borrowed_van_driver_id IS NOT NULL
+             AND e.recipient_borrowed_van_driver_id != e.recipient_id
+         ) u
+         JOIN drivers d ON d.id = u.owner_id
+         JOIN driver_vehicles dv ON dv.driver_id = u.owner_id AND dv.stage = 'approved' AND dv.choice = 'own'
+         GROUP BY u.owner_id`,
+      )
+      .bind(weekStartDay, end, weekStartDay, end)
+      .all<{
+        driver_id: number;
+        driver_name: string;
+        driver_code: string;
+        station: Station;
+        van_name: string;
+        vehicle_type: VehicleType;
+        day_list: string | null;
+        days: number;
+      }>()
+  ).results;
+
+  const out = new Map<number, LoanedVanCreditSummary>();
+  for (const r of rows) {
+    const vehicleType: VehicleType =
+      r.vehicle_type === 'Cargo' || r.vehicle_type === 'Electric' ? r.vehicle_type : 'Mini';
+    const rate = VEHICLE_DAILY_RATES_CENTS[vehicleType] ?? 6000;
+    const dates = String(r.day_list ?? '')
+      .split(',')
+      .filter(Boolean)
+      .sort();
+    const days = dates.length || Number(r.days);
+    const creditCents = days * rate;
+    out.set(r.driver_id, {
+      driverId: r.driver_id,
+      driverName: r.driver_name,
+      driverCode: r.driver_code,
+      station: r.station,
+      vanName: r.van_name,
+      vehicleType,
+      days,
+      dates,
+      creditCents,
+      summary: `Loaned ${r.van_name} (${vehicleType}) · ${days} day${days === 1 ? '' : 's'}`,
+    });
+  }
+  return out;
+}
+
+export async function loanedVanDatesForDriverWeek(
+  db: D1Database,
+  driverId: number,
+  weekStartDay: string,
+): Promise<string[]> {
+  const end = offsetDay(weekStartDay, 6);
+  const res = await db
+    .prepare(
+      `SELECT day FROM (
+         SELECT r.day
+         FROM routes r
+         WHERE r.borrowed_van_driver_id = ? AND r.driver_id != ? AND r.day BETWEEN ? AND ?
+         UNION
+         SELECT e.day
+         FROM route_events e
+         WHERE e.recipient_borrowed_van_driver_id = ? AND e.recipient_id != ? AND e.kind = 'Split' AND e.day BETWEEN ? AND ?
+       )
+       ORDER BY day`,
+    )
+    .bind(driverId, driverId, weekStartDay, end, driverId, driverId, weekStartDay, end)
+    .all<{ day: string }>();
+  return res.results.map((r) => r.day);
 }

@@ -118,6 +118,41 @@ describe('Core helpers, crypto, invoice math & Vision OCR parser', () => {
     expect(negative.beforeWsib).toBeLessThan(0);
     expect(negative.wsib).toBe(0);
     expect(negative.payable).toBe(negative.beforeWsib);
+
+    // Post-WSIB loaned van rental credit does not alter WSIB and works with $0 Intelcom
+    const withLoanedCredit = invoiceMath({
+      intelcom_cents: 200000,
+      commission_bps: 1500,
+      mini_days: 0,
+      cargo_days: 0,
+      electric_days: 0,
+      mini_rate_cents: 6000,
+      cargo_rate_cents: 7500,
+      electric_rate_cents: 9000,
+      other_deductions_cents: 0,
+      additions_cents: 0,
+      van_rental_credit_cents: 7500,
+    });
+    // 2000 - 300 = 1700 => WSIB 2% = 34 => payable = 1666 + 75 = 1741
+    expect(withLoanedCredit.wsib).toBe(3400);
+    expect(withLoanedCredit.vanRentalCredit).toBe(7500);
+    expect(withLoanedCredit.payable).toBe(174100);
+
+    const loanedOnly = invoiceMath({
+      intelcom_cents: 0,
+      commission_bps: 1500,
+      mini_days: 0,
+      cargo_days: 0,
+      electric_days: 0,
+      mini_rate_cents: 6000,
+      cargo_rate_cents: 7500,
+      electric_rate_cents: 9000,
+      other_deductions_cents: 0,
+      additions_cents: 0,
+      van_rental_credit_cents: 6000,
+    });
+    expect(loanedOnly.wsib).toBe(0);
+    expect(loanedOnly.payable).toBe(6000);
   });
 
   it('parses structured Vision AI route extraction responses safely', async () => {

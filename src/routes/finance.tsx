@@ -31,6 +31,8 @@ import {
   crossStationVanDays,
   invoiceMath,
   invoicePresentation,
+  loanedVanCreditsForWeek,
+  loanedVanDatesForDriverWeek,
   type InvoiceRow,
 } from '../services/invoices';
 import { generateFlyvanInvoicePdf, parseIntelcomInvoicePdf } from '../services/pdf';
@@ -49,10 +51,11 @@ function sumInvoiceMetrics(rows: InvoiceRow[]) {
       acc.wsib += m.wsib;
       acc.deductions += r.other_deductions_cents;
       acc.additions += r.additions_cents;
+      acc.vanRentalCredit += m.vanRentalCredit;
       acc.net += m.payable;
       return acc;
     },
-    { intelcom: 0, commission: 0, vans: 0, wsib: 0, deductions: 0, additions: 0, net: 0 },
+    { intelcom: 0, commission: 0, vans: 0, wsib: 0, deductions: 0, additions: 0, vanRentalCredit: 0, net: 0 },
   );
 }
 
@@ -210,11 +213,13 @@ financeRoutes.post('/invoices/import', async (c) => {
         continue;
       }
 
-      const [days, bps, pdfSha] = await Promise.all([
+      const [days, bps, pdfSha, loanedCredits] = await Promise.all([
         assignedVanDays(c.env.DB, driver.id, source.station, source.week),
         commissionForStation(c.env.DB, source.station),
         sha256Hex(pdfBytes),
+        loanedVanCreditsForWeek(c.env.DB, source.week),
       ]);
+      const vanRentalCreditCents = loanedCredits.get(driver.id)?.creditCents ?? 0;
 
       const sourceR2Key = `invoices/source/${source.station}/${source.week}/${driver.id}-${pdfSha.slice(0, 12)}.pdf`;
       await sealToR2(
@@ -228,8 +233,8 @@ financeRoutes.post('/invoices/import', async (c) => {
       const res = await c.env.DB.prepare(
         `INSERT OR IGNORE INTO invoice_checks (
           driver_id, station, week_start, intelcom_cents, mini_days, cargo_days, electric_days,
-          source_reference, source_driver_code, source_pdf_r2_key, notes, recorded_at, commission_bps, parcel_count
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          van_rental_credit_cents, source_reference, source_driver_code, source_pdf_r2_key, notes, recorded_at, commission_bps, parcel_count
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
         .bind(
           driver.id,
@@ -239,6 +244,7 @@ financeRoutes.post('/invoices/import', async (c) => {
           days.mini_days,
           days.cargo_days,
           days.electric_days,
+          vanRentalCreditCents,
           source.reference,
           source.code,
           sourceR2Key,
@@ -345,14 +351,23 @@ financeRoutes.get('/invoices', async (c) => {
   const defaultCommission = selectedDriver
     ? Number((commissionRes.results[0] as { basis_points: number } | undefined)?.basis_points ?? DEFAULT_COMMISSION_BPS[selectedDriver.station])
     : 1500;
-  const [suggested, otherStationDays] = selectedDriver
-    ? await Promise.all([
-        assignedVanDays(c.env.DB, selectedDriver.id, selectedDriver.station, week),
-        crossStationVanDays(c.env.DB, selectedDriver.id, selectedDriver.station, week),
-      ])
-    : [{ mini_days: 0, cargo_days: 0, electric_days: 0 }, []];
+  const [suggested, otherStationDays, loanedCredits] = await Promise.all([
+    selectedDriver
+      ? assignedVanDays(c.env.DB, selectedDriver.id, selectedDriver.station, week)
+      : Promise.resolve({ mini_days: 0, cargo_days: 0, electric_days: 0 }),
+    selectedDriver
+      ? crossStationVanDays(c.env.DB, selectedDriver.id, selectedDriver.station, week)
+      : Promise.resolve([]),
+    loanedVanCreditsForWeek(c.env.DB, week),
+  ]);
+  const selectedLoaned = selectedDriver ? (loanedCredits.get(selectedDriver.id) ?? null) : null;
 
   const rows = weekInvoicesRes.results as InvoiceRow[];
+  const unenteredLoaned = Array.from(loanedCredits.values()).filter(
+    (l) =>
+      (stationFilter === 'All' || l.station === stationFilter) &&
+      !rows.some((r) => r.driver_id === l.driverId && r.station === l.station),
+  );
   const totals = sumInvoiceMetrics(rows);
   const error = c.req.query('error');
   const success = c.req.query('success');
@@ -413,11 +428,15 @@ financeRoutes.get('/invoices', async (c) => {
             </div>
             <Field label="Driver" required>
               <select name="driver">
-                {filteredDrivers.map((d) => (
-                  <option value={String(d.id)} selected={d.id === selectedDriver?.id}>
-                    {d.station} · {d.name} ({d.driver_code || 'ID missing'})
-                  </option>
-                ))}
+                {filteredDrivers.map((d) => {
+                  const loaned = loanedCredits.get(d.id);
+                  return (
+                    <option value={String(d.id)} selected={d.id === selectedDriver?.id}>
+                      {d.station} · {d.name} ({d.driver_code || 'ID missing'})
+                      {loaned ? ` · Loaned Van +${formatMoney(loaned.creditCents)}` : ''}
+                    </option>
+                  );
+                })}
               </select>
             </Field>
             <PrimaryButton label="Load Driver Calculation" />
@@ -462,9 +481,17 @@ financeRoutes.get('/invoices', async (c) => {
             <Alert
               tone="warning"
               title="Cross-station van usage detected this week"
-              message={`${selectedDriver.name} also used a company/rental van at another station (${otherStationDays
+              message={`${selectedDriver.name} also used a company/rental/loaned van at another station (${otherStationDays
                 .map((d) => `${d.day} · ${d.station} ${d.vehicle_type}`)
                 .join(', ')}). Confirm whether those van days belong here or on a separate station invoice.`}
+            />
+          )}
+
+          {selectedLoaned && (
+            <Alert
+              tone="success"
+              title="Post-WSIB Loaned Van Rental Earnings Detected"
+              message={`${selectedLoaned.summary}: ${formatMoney(selectedLoaned.creditCents)} pre-filled below (added after WSIB so the rental amount goes directly to ${selectedDriver.name}).`}
             />
           )}
 
@@ -476,7 +503,14 @@ financeRoutes.get('/invoices', async (c) => {
               <Badge text={existing.checked ? 'Ready to pay' : 'Needs review'} tone={existing.checked ? 'green' : 'amber'} />
             </div>
           ) : (
-            <Alert tone="info" message="No entry saved for this driver/week yet. Pre-filled van days come from dispatch routes and splits." />
+            <Alert
+              tone="info"
+              message={
+                selectedLoaned
+                  ? 'No Intelcom invoice imported for this driver/week. Intelcom Total is pre-filled at $0.00 so you can pay out their loaned van earnings.'
+                  : 'No entry saved for this driver/week yet. Pre-filled van days come from dispatch routes and splits.'
+              }
+            />
           )}
 
           <form method="post" action="/invoices" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -499,7 +533,7 @@ financeRoutes.get('/invoices', async (c) => {
                 min={0}
                 step="0.01"
                 required
-                value={existing ? centsToDollars(existing.intelcom_cents) : ''}
+                value={existing ? centsToDollars(existing.intelcom_cents) : selectedLoaned ? '0.00' : ''}
               />
             </Field>
             <Field label="Commission (%)" required>
@@ -546,6 +580,20 @@ financeRoutes.get('/invoices', async (c) => {
             <Field label="Additions ($)" required hint="e.g. bonuses">
               <input name="additions" type="number" min={0} step="0.01" required value={existing ? centsToDollars(existing.additions_cents) : '0.00'} />
             </Field>
+            <Field
+              label="Loaned Van (Post-WSIB $)"
+              required
+              hint={selectedLoaned ? selectedLoaned.summary : 'Paid to owner after WSIB'}
+            >
+              <input
+                name="van_rental_credit"
+                type="number"
+                min={0}
+                step="0.01"
+                required
+                value={centsToDollars(existing ? (existing.van_rental_credit_cents ?? 0) : (selectedLoaned?.creditCents ?? 0))}
+              />
+            </Field>
             <Field label="Intelcom Reference">
               <input name="source_reference" type="text" maxlength={100} value={existing?.source_reference ?? ''} />
             </Field>
@@ -569,17 +617,18 @@ financeRoutes.get('/invoices', async (c) => {
         title={`Week Overview · ${week} to ${offsetDay(week, 6)}`}
         actions={<SecondaryButton label="Open Payment Report" href={`/payments?week=${week}`} />}
       >
-        <div class="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+        <div class="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
           <StatCard label="Intelcom" value={formatMoney(totals.intelcom)} />
           <StatCard label="Commission" value={formatMoney(totals.commission)} tone="brand" />
           <StatCard label="Vehicles" value={formatMoney(totals.vans)} />
           <StatCard label="WSIB" value={formatMoney(totals.wsib)} />
           <StatCard label="Deductions" value={formatMoney(totals.deductions)} />
           <StatCard label="Additions" value={formatMoney(totals.additions)} />
+          <StatCard label="Loaned Van" value={formatMoney(totals.vanRentalCredit)} />
           <StatCard label="Driver Net" value={formatMoney(totals.net)} tone="success" />
         </div>
 
-        {rows.length === 0 ? (
+        {rows.length === 0 && unenteredLoaned.length === 0 ? (
           <p class="text-sm text-slate-500">No invoices entered for this week yet.</p>
         ) : (
           <div class="space-y-3">
@@ -627,7 +676,7 @@ financeRoutes.get('/invoices', async (c) => {
                   </button>
                 ))}
                 <span class="ml-1 text-xs text-slate-500">
-                  <strong data-filter-count="invoices">{rows.length}</strong> shown
+                  <strong data-filter-count="invoices">{rows.length + unenteredLoaned.length}</strong> shown
                 </span>
               </div>
             </div>
@@ -636,7 +685,7 @@ financeRoutes.get('/invoices', async (c) => {
               <table data-sort-table="1" class="min-w-full divide-y divide-slate-200 text-left text-sm">
                 <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
                   <tr>
-                    {['Station', 'Driver', 'ID', 'Intelcom', 'Flyvan', 'Vehicles', 'Ded.', 'Add.', 'WSIB', 'Net Pay', 'Status', 'PDF'].map((h, colIdx) => (
+                    {['Station', 'Driver', 'ID', 'Intelcom', 'Flyvan', 'Vehicles', 'Ded.', 'Add.', 'WSIB', 'Loaned Van', 'Net Pay', 'Status', 'PDF'].map((h, colIdx) => (
                       <th scope="col" class="whitespace-nowrap px-3.5 py-2.5">
                         {h === 'PDF' ? (
                           h
@@ -685,6 +734,7 @@ financeRoutes.get('/invoices', async (c) => {
                         <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-800">{formatMoney(r.other_deductions_cents)}</td>
                         <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-800">{formatMoney(r.additions_cents)}</td>
                         <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-800">{formatMoney(m.wsib)}</td>
+                        <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-800">{formatMoney(m.vanRentalCredit)}</td>
                         <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-900">
                           <strong>{formatMoney(m.payable)}</strong>
                         </td>
@@ -703,6 +753,44 @@ financeRoutes.get('/invoices', async (c) => {
                       </tr>
                     );
                   })}
+                  {unenteredLoaned.map((l) => (
+                    <tr
+                      data-filter-item="invoices"
+                      data-station={l.station.toLowerCase()}
+                      data-tags="all review"
+                      data-search={`${l.station} ${l.driverName} ${l.driverCode} ${l.vanName} loaned`.toLowerCase()}
+                      class="bg-emerald-50/40 hover:bg-emerald-50/70"
+                    >
+                      <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-800">{l.station}</td>
+                      <td class="whitespace-nowrap px-3.5 py-2.5 align-top">
+                        <a href={`/invoices?week=${week}&driver=${l.driverId}`} class="font-semibold text-brand-700 hover:underline">
+                          {l.driverName}
+                        </a>
+                        <div class="text-xs text-emerald-700">{l.summary}</div>
+                      </td>
+                      <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-800">{l.driverCode || '—'}</td>
+                      <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-500">$0.00</td>
+                      <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-500">$0.00</td>
+                      <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-500">$0.00</td>
+                      <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-500">$0.00</td>
+                      <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-500">$0.00</td>
+                      <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-500">$0.00</td>
+                      <td class="whitespace-nowrap px-3.5 py-2.5 align-top font-semibold text-emerald-700">
+                        {formatMoney(l.creditCents)}
+                      </td>
+                      <td class="whitespace-nowrap px-3.5 py-2.5 align-top text-slate-900">
+                        <strong>{formatMoney(l.creditCents)}</strong>
+                      </td>
+                      <td class="whitespace-nowrap px-3.5 py-2.5 align-top">
+                        <Badge text="Loaned van pending" tone="amber" />
+                      </td>
+                      <td class="whitespace-nowrap px-3.5 py-2.5 align-top">
+                        <a href={`/invoices?week=${week}&driver=${l.driverId}`} class="text-xs font-semibold text-brand-700 hover:underline">
+                          Review &amp; Save →
+                        </a>
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
@@ -737,6 +825,7 @@ financeRoutes.post('/invoices', async (c) => {
   const electricRate = parseCents(String(body.electric_rate ?? ''));
   const otherDed = parseCents(String(body.other_deductions ?? ''));
   const additions = parseCents(String(body.additions ?? ''));
+  const vanRentalCredit = parseCents(String(body.van_rental_credit ?? '0'));
   const sourceRef = String(body.source_reference ?? '').trim();
   const sourceCode = String(body.source_driver_code ?? '').trim();
   const notes = String(body.notes ?? '').trim();
@@ -753,6 +842,7 @@ financeRoutes.post('/invoices', async (c) => {
     bps === null ||
     otherDed === null ||
     additions === null ||
+    vanRentalCredit === null ||
     (parcels !== null && (!Number.isInteger(parcels) || parcels < 0 || parcels > 100000)) ||
     dayCounts.some((n) => !Number.isInteger(n) || n < 0 || n > 7) ||
     rates.some((r) => r === null || r > 100000) ||
@@ -775,6 +865,7 @@ financeRoutes.post('/invoices', async (c) => {
     electric_rate_cents: electricRate!,
     other_deductions_cents: otherDed,
     additions_cents: additions,
+    van_rental_credit_cents: vanRentalCredit,
   });
 
   if (reviewStatus === 'yes' && calc.payable < 0) {
@@ -804,13 +895,14 @@ financeRoutes.post('/invoices', async (c) => {
     `INSERT INTO invoice_checks (
       driver_id, station, week_start, intelcom_cents, mini_days, cargo_days, electric_days,
       mini_rate_cents, cargo_rate_cents, electric_rate_cents, other_deductions_cents, additions_cents,
-      source_reference, notes, source_driver_code, checked, recorded_at, commission_bps, parcel_count, finalized_at, reviewed_by
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      van_rental_credit_cents, source_reference, notes, source_driver_code, checked, recorded_at, commission_bps, parcel_count, finalized_at, reviewed_by
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(driver_id, station, week_start) DO UPDATE SET
        intelcom_cents = excluded.intelcom_cents, mini_days = excluded.mini_days, cargo_days = excluded.cargo_days,
        electric_days = excluded.electric_days, mini_rate_cents = excluded.mini_rate_cents,
        cargo_rate_cents = excluded.cargo_rate_cents, electric_rate_cents = excluded.electric_rate_cents,
        other_deductions_cents = excluded.other_deductions_cents, additions_cents = excluded.additions_cents,
+       van_rental_credit_cents = excluded.van_rental_credit_cents,
        source_reference = excluded.source_reference, notes = excluded.notes,
        source_driver_code = excluded.source_driver_code, checked = excluded.checked,
        recorded_at = excluded.recorded_at, commission_bps = excluded.commission_bps,
@@ -829,6 +921,7 @@ financeRoutes.post('/invoices', async (c) => {
       electricRate,
       otherDed,
       additions,
+      vanRentalCredit,
       sourceRef,
       notes,
       sourceCode,
@@ -851,6 +944,9 @@ financeRoutes.post('/invoices', async (c) => {
     .first<InvoiceRow>();
 
   if (saved && checked === 1) {
+    if ((saved.van_rental_credit_cents ?? 0) > 0) {
+      saved.loaned_van_dates = await loanedVanDatesForDriverWeek(c.env.DB, driverId, week);
+    }
     const pdfBytes = await generateFlyvanInvoicePdf(saved, c.env.BILL_TO_ADDRESS ?? '');
     const genKey = `invoices/generated/${saved.id}-${Date.now()}.pdf`;
     await sealToR2(c.env.FILES, genKey, pdfBytes, `invoice-generated/${saved.id}`, c.env.DATA_KEY);
@@ -899,6 +995,9 @@ financeRoutes.post('/invoices/:id/email', async (c) => {
     pdfBytes = await unsealFromR2(c.env.FILES, row.generated_pdf_r2_key, `invoice-generated/${row.id}`, c.env.DATA_KEY);
   }
   if (!pdfBytes) {
+    if ((row.van_rental_credit_cents ?? 0) > 0) {
+      row.loaned_van_dates = await loanedVanDatesForDriverWeek(c.env.DB, row.driver_id, row.week_start);
+    }
     pdfBytes = await generateFlyvanInvoicePdf(row, c.env.BILL_TO_ADDRESS ?? '');
   }
 
@@ -991,6 +1090,10 @@ financeRoutes.get('/invoices/:idParam', async (c) => {
 
   if (!row) return c.text('Invoice not found.', 404);
   if (!row.checked) return c.text('Review and mark this invoice Ready to pay before generating it.', 403);
+
+  if ((row.van_rental_credit_cents ?? 0) > 0) {
+    row.loaned_van_dates = await loanedVanDatesForDriverWeek(c.env.DB, row.driver_id, row.week_start);
+  }
 
   if (isPdf) {
     let bytes: Uint8Array | null = null;
@@ -1154,13 +1257,14 @@ financeRoutes.get('/accounts', async (c) => {
         subtitle={`${invoices.length} driver invoices. Weeks spanning months are grouped by Monday start date.`}
         actions={<SecondaryButton label="Print / Save PDF" dataPrint />}
       >
-        <div class="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
           <StatCard label="Intelcom" value={formatMoney(overall.intelcom)} />
           <StatCard label="Commission" value={formatMoney(overall.commission)} tone="brand" />
           <StatCard label="Vehicles" value={formatMoney(overall.vans)} />
           <StatCard label="WSIB" value={formatMoney(overall.wsib)} />
           <StatCard label="Deductions" value={formatMoney(overall.deductions)} />
           <StatCard label="Additions" value={formatMoney(overall.additions)} />
+          <StatCard label="Loaned Van" value={formatMoney(overall.vanRentalCredit)} />
           <StatCard label="Driver Net" value={formatMoney(overall.net)} tone="success" />
         </div>
       </Card>
@@ -1175,6 +1279,7 @@ financeRoutes.get('/accounts', async (c) => {
                 <StatCard label="Commission" value={formatMoney(stMetrics.commission)} tone="brand" />
                 <StatCard label="Vehicles" value={formatMoney(stMetrics.vans)} />
                 <StatCard label="WSIB" value={formatMoney(stMetrics.wsib)} />
+                <StatCard label="Loaned Van" value={formatMoney(stMetrics.vanRentalCredit)} />
                 <StatCard label="Driver Net" value={formatMoney(stMetrics.net)} tone="success" />
               </div>
             </Card>
@@ -1187,7 +1292,7 @@ financeRoutes.get('/accounts', async (c) => {
           <p class="text-sm text-slate-500">No invoices entered for this period.</p>
         ) : (
           <DataTable
-            headers={['Week', 'Station', 'Driver', 'ID', 'Intelcom', 'Comm.', 'Vehicles', 'Ded.', 'Add.', 'WSIB', 'Net Pay', 'Status']}
+            headers={['Week', 'Station', 'Driver', 'ID', 'Intelcom', 'Comm.', 'Vehicles', 'Ded.', 'Add.', 'WSIB', 'Loaned Van', 'Net Pay', 'Status']}
             rows={invoices.map((r) => {
               const m = invoiceMath(r);
               return [
@@ -1201,6 +1306,7 @@ financeRoutes.get('/accounts', async (c) => {
                 formatMoney(r.other_deductions_cents),
                 formatMoney(r.additions_cents),
                 formatMoney(m.wsib),
+                formatMoney(m.vanRentalCredit),
                 <strong>{formatMoney(m.payable)}</strong>,
                 <Badge text={r.checked ? 'Ready' : 'Review'} tone={r.checked ? 'green' : 'amber'} />,
               ];
@@ -1231,7 +1337,7 @@ financeRoutes.get('/payments.csv', async (c) => {
   ).results;
 
   const lines: Array<Array<string | number>> = [
-    ['Station', 'Driver', 'Driver ID', 'Intelcom total', 'Flyvan commission', 'Vehicle charge', 'Other deductions', 'Additions', 'WSIB', 'Net pay'],
+    ['Station', 'Driver', 'Driver ID', 'Intelcom total', 'Flyvan commission', 'Vehicle charge', 'Other deductions', 'Additions', 'WSIB', 'Net pay', 'Loaned van earnings'],
     ...approved.map((r) => {
       const m = invoiceMath(r);
       return [
@@ -1245,6 +1351,7 @@ financeRoutes.get('/payments.csv', async (c) => {
         centsToDollars(r.additions_cents),
         centsToDollars(m.wsib),
         centsToDollars(m.payable),
+        centsToDollars(m.vanRentalCredit),
       ];
     }),
   ];
@@ -1315,7 +1422,7 @@ financeRoutes.get('/payments', async (c) => {
           <p class="text-sm text-slate-500">No reviewed invoices ready to pay for this week.</p>
         ) : (
           <DataTable
-            headers={['Station', 'Driver', 'Driver ID', 'Intelcom', 'Flyvan', 'Vehicles', 'Ded.', 'Add.', 'WSIB', 'Net to Pay']}
+            headers={['Station', 'Driver', 'Driver ID', 'Intelcom', 'Flyvan', 'Vehicles', 'Ded.', 'Add.', 'WSIB', 'Loaned Van', 'Net to Pay']}
             rows={approved.map((r) => {
               const m = invoiceMath(r);
               return [
@@ -1328,6 +1435,7 @@ financeRoutes.get('/payments', async (c) => {
                 formatMoney(r.other_deductions_cents),
                 formatMoney(r.additions_cents),
                 formatMoney(m.wsib),
+                formatMoney(m.vanRentalCredit),
                 <strong>{formatMoney(m.payable)}</strong>,
               ];
             })}

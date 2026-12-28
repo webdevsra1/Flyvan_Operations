@@ -597,7 +597,7 @@ function DriverExpandedPanel({
           <p class="mt-1 text-xs text-slate-600">
             Select driver contracts to sign.{' '}
             {rentalContract
-              ? `Vehicle rental agreement ("${rentalContract.title}") is attached automatically and shown only if the driver chooses a Flyvan van.`
+              ? `Vehicle rental agreement ("${rentalContract.title}") is attached automatically and shown to all drivers (even if using their own van).`
               : 'No active vehicle rental agreement uploaded; drivers cannot choose a Flyvan van until an admin uploads one.'}
           </p>
           <form method="post" action={`${prefix}/invite`} class="mt-3 space-y-3">
@@ -1918,7 +1918,7 @@ driverRoutes.post('/drivers/:id/approve', async (c) => {
       )
         .bind(update.invite_token_hash)
         .all<{ document_id: number; kind: 'general' | 'rental' }>()
-    ).results.filter((doc) => doc.kind !== 'rental' || pendingVehicle?.choice === 'rental');
+    ).results;
 
     const approvedAtIso = new Date().toISOString();
     const adminSignatory = user.fullName?.trim() || user.username;

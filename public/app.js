@@ -81,35 +81,26 @@
     }
   }
 
-  // Conditional rental contract requirement on driver onboarding
-  const rentalPanel = document.getElementById('rental-contracts');
+  // Conditional own-van fields and universal contract requirement on driver onboarding
   const vehicleChoices = document.querySelectorAll('input[name="vehicle_choice"]');
   const ownVanFields = document.getElementById('own-van-fields');
-  const generalRequired = Boolean(document.querySelector('input[name^="contract_"][required]'));
+  const anyContractsRequired = Boolean(document.querySelector('input[name^="contract_"]'));
 
   function syncVehicleUi() {
     const selected = document.querySelector('input[name="vehicle_choice"]:checked')?.value;
-    const isRental = selected === 'rental';
     const isOwn = selected === 'own';
 
     if (ownVanFields) {
       ownVanFields.classList.toggle('hidden', !isOwn);
-      for (const input of ownVanFields.querySelectorAll('input[data-own-required]')) {
+      for (const input of ownVanFields.querySelectorAll('input[data-own-required], select[data-own-required]')) {
         input.required = isOwn;
-      }
-    }
-
-    if (rentalPanel) {
-      rentalPanel.classList.toggle('hidden', !isRental);
-      for (const box of rentalPanel.querySelectorAll('input[type="checkbox"]')) {
-        box.required = isRental;
       }
     }
 
     const signature = document.querySelector('input[name="signature_name"]');
     const consent = document.querySelector('input[name="signature_consent"]');
-    if (signature) signature.required = generalRequired || isRental;
-    if (consent) consent.required = generalRequired || isRental;
+    if (signature) signature.required = anyContractsRequired;
+    if (consent) consent.required = anyContractsRequired;
   }
 
   if (vehicleChoices.length) {

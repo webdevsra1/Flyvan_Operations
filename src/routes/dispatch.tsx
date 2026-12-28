@@ -48,10 +48,12 @@ interface AssignedRouteRow {
   driver_id: number;
   parcels: number;
   van_id: number | null;
+  borrowed_van_driver_id: number | null;
   driver_name: string;
   driver_code: string;
   van_name: string | null;
   own_van_name: string | null;
+  borrowed_van_name: string | null;
 }
 
 interface RouteEventRow {
@@ -63,6 +65,7 @@ interface RouteEventRow {
   source_driver_id: number;
   recipient_id: number | null;
   recipient_van_id: number | null;
+  recipient_borrowed_van_driver_id: number | null;
   parcels: number | null;
   occurred_at: string;
   details: string;
@@ -70,6 +73,7 @@ interface RouteEventRow {
   recipient_name: string | null;
   recipient_van_name: string | null;
   recipient_own_van_name: string | null;
+  recipient_borrowed_van_name: string | null;
 }
 
 function resolveCurrentReviewsFromRows(
@@ -188,6 +192,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
 
   const [
     vansRes,
+    availableOwnedVansRes,
     driversRes,
     otherAvailRes,
     otherRoutesRes,
@@ -198,7 +203,27 @@ dispatchRoutes.get('/dispatch', async (c) => {
     reviewRouteCountsRes,
     reviewEventCountsRes,
   ] = await c.env.DB.batch([
-    c.env.DB.prepare('SELECT id, name, ownership FROM fleet WHERE station = ? AND active = 1 ORDER BY name').bind(station),
+    c.env.DB.prepare('SELECT id, name, ownership FROM fleet WHERE station = ? AND active = 1 AND available = 1 ORDER BY name').bind(station),
+    c.env.DB.prepare(
+      `SELECT d.id AS driver_id, d.name AS driver_name,
+              COALESCE(dv.van_name, d.name || ' Own Van') AS van_name,
+              COALESCE(dv.vehicle_type, 'Mini') AS vehicle_type
+       FROM driver_vehicles dv
+       JOIN drivers d ON d.id = dv.driver_id
+       LEFT JOIN driver_van_overrides o ON o.driver_id = d.id AND o.day = ?
+       WHERE dv.stage = 'approved'
+         AND dv.choice = 'own'
+         AND d.status = 'Active'
+         AND d.station = ?
+         AND (
+           o.status = 'Available'
+           OR (
+             o.status IS NULL
+             AND EXISTS (SELECT 1 FROM availability a WHERE a.driver_id = d.id AND a.day = ? AND a.status = 'Available')
+           )
+         )
+       ORDER BY van_name`,
+    ).bind(date, station, date),
     c.env.DB.prepare(
       `SELECT d.id, d.name, d.driver_code, d.station AS home_station, COALESCE(a.status, 'Unconfirmed') AS availability,
               dv.van_name AS own_van_name
@@ -216,22 +241,25 @@ dispatchRoutes.get('/dispatch', async (c) => {
       'SELECT driver_id, station, route FROM routes WHERE day = ? AND station != ?',
     ).bind(date, station),
     c.env.DB.prepare(
-      `SELECT r.*, d.name AS driver_name, d.driver_code, f.name AS van_name, dv.van_name AS own_van_name
+      `SELECT r.*, d.name AS driver_name, d.driver_code, f.name AS van_name, dv.van_name AS own_van_name,
+              bv.van_name AS borrowed_van_name
        FROM routes r
        JOIN drivers d ON d.id = r.driver_id
        LEFT JOIN fleet f ON f.id = r.van_id
        LEFT JOIN driver_vehicles dv ON dv.driver_id = r.driver_id AND dv.stage = 'approved' AND dv.choice = 'own'
+       LEFT JOIN driver_vehicles bv ON bv.driver_id = r.borrowed_van_driver_id AND bv.stage = 'approved' AND bv.choice = 'own'
        WHERE r.day = ? AND r.station = ?
        ORDER BY r.route`,
     ).bind(date, station),
     c.env.DB.prepare(
       `SELECT e.*, src.name AS source_name, rec.name AS recipient_name, f.name AS recipient_van_name,
-              dv.van_name AS recipient_own_van_name
+              dv.van_name AS recipient_own_van_name, bv.van_name AS recipient_borrowed_van_name
        FROM route_events e
        JOIN drivers src ON src.id = e.source_driver_id
        LEFT JOIN drivers rec ON rec.id = e.recipient_id
        LEFT JOIN fleet f ON f.id = e.recipient_van_id
        LEFT JOIN driver_vehicles dv ON dv.driver_id = e.recipient_id AND dv.stage = 'approved' AND dv.choice = 'own'
+       LEFT JOIN driver_vehicles bv ON bv.driver_id = e.recipient_borrowed_van_driver_id AND bv.stage = 'approved' AND bv.choice = 'own'
        WHERE e.day = ? AND e.station = ?
        ORDER BY e.occurred_at, e.id`,
     ).bind(date, station),
@@ -242,6 +270,12 @@ dispatchRoutes.get('/dispatch', async (c) => {
   ]);
 
   const vansRows = vansRes.results as { id: number; name: string; ownership: string }[];
+  const availableOwnedVanRows = availableOwnedVansRes.results as {
+    driver_id: number;
+    driver_name: string;
+    van_name: string;
+    vehicle_type: string;
+  }[];
   const activeDriverRows = driversRes.results as {
     id: number;
     name: string;
@@ -311,7 +345,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
     (r) => `${routeDisplayNumber(r.route)} - ${r.driver_name} (${r.driver_code || 'ID not entered'})`,
   );
   const driverRows = assignedRows.map(
-    (r, i) => `${clientRows[i]} - ${r.van_name ?? r.own_van_name ?? 'Own Van'}`,
+    (r, i) => `${clientRows[i]} - ${r.van_name ?? r.borrowed_van_name ?? r.own_van_name ?? 'Own Van'}`,
   );
 
   const error = c.req.query('error');
@@ -451,6 +485,11 @@ dispatchRoutes.get('/dispatch', async (c) => {
                         {v.name} · {v.ownership}
                       </option>
                     ))}
+                    {availableOwnedVanRows.map((ov) => (
+                      <option value={`drv-van-${ov.driver_id}`}>
+                        {ov.van_name} · Driver Van ({ov.driver_name})
+                      </option>
+                    ))}
                   </select>
                 </Field>
               </>
@@ -531,13 +570,16 @@ dispatchRoutes.get('/dispatch', async (c) => {
                 ]
                   .filter(Boolean)
                   .join(' ');
+                const assignedVehicleLabel = assignment
+                  ? (assignment.van_name ?? assignment.borrowed_van_name ?? assignment.own_van_name ?? 'Own Van')
+                  : 'Own Van';
                 const searchBlob = [
                   plan.route,
                   routeDisplayNumber(plan.route),
                   plan.wave,
                   assignment?.driver_name ?? 'unassigned',
                   assignment?.driver_code ?? '',
-                  assignment?.van_name ?? assignment?.own_van_name ?? 'own van',
+                  assignedVehicleLabel,
                 ]
                   .join(' ')
                   .toLowerCase();
@@ -560,7 +602,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
                     </div>
                     <div class="flex items-center gap-2">
                       <Badge
-                        text={assignment ? `${assignment.driver_name} · ${assignment.van_name ?? assignment.own_van_name ?? 'Own Van'}` : 'Unassigned'}
+                        text={assignment ? `${assignment.driver_name} · ${assignedVehicleLabel}` : 'Unassigned'}
                         tone={assignment ? 'green' : 'slate'}
                       />
                     </div>
@@ -588,7 +630,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
                       </Field>
                       <Field label="Vehicle" className="sm:col-span-2">
                         <select name="van_id" data-own-van-select>
-                          <option value="own" selected={!assignment?.van_id}>
+                          <option value="own" selected={!assignment?.van_id && !assignment?.borrowed_van_driver_id}>
                             {assignment?.own_van_name ? `${assignment.own_van_name} · Own van` : 'Own van'}
                           </option>
                           {vansRows.map((v) => (
@@ -596,6 +638,22 @@ dispatchRoutes.get('/dispatch', async (c) => {
                               {v.name} · {v.ownership}
                             </option>
                           ))}
+                          {assignment?.van_id && !vansRows.some((v) => v.id === assignment.van_id) && (
+                            <option value={String(assignment.van_id)} selected>
+                              {assignment.van_name ?? `Van #${assignment.van_id}`} (Unavailable)
+                            </option>
+                          )}
+                          {availableOwnedVanRows.map((ov) => (
+                            <option value={`drv-van-${ov.driver_id}`} selected={assignment?.borrowed_van_driver_id === ov.driver_id}>
+                              {ov.van_name} · Driver Van ({ov.driver_name})
+                            </option>
+                          ))}
+                          {assignment?.borrowed_van_driver_id &&
+                            !availableOwnedVanRows.some((ov) => ov.driver_id === assignment.borrowed_van_driver_id) && (
+                              <option value={`drv-van-${assignment.borrowed_van_driver_id}`} selected>
+                                {assignment.borrowed_van_name ?? `Driver Van #${assignment.borrowed_van_driver_id}`} (Unavailable)
+                              </option>
+                            )}
                         </select>
                       </Field>
                       <Field label="Route" required>
@@ -682,7 +740,7 @@ dispatchRoutes.get('/dispatch', async (c) => {
                 <p class="mt-1 text-slate-800">
                   {e.source_name}
                   {e.kind === 'Split'
-                    ? ` → ${e.recipient_name} · ${e.parcels} parcels · ${e.recipient_van_name ?? e.recipient_own_van_name ?? 'Own van'}`
+                    ? ` → ${e.recipient_name} · ${e.parcels} parcels · ${e.recipient_van_name ?? e.recipient_borrowed_van_name ?? e.recipient_own_van_name ?? 'Own van'}`
                     : ''}
                 </p>
                 <p class="text-xs text-slate-600">{e.details}</p>
@@ -730,6 +788,11 @@ dispatchRoutes.get('/dispatch', async (c) => {
                   <option value="own">Own van</option>
                   {vansRows.map((v) => (
                     <option value={String(v.id)}>{v.name} · {v.ownership}</option>
+                  ))}
+                  {availableOwnedVanRows.map((ov) => (
+                    <option value={`drv-van-${ov.driver_id}`}>
+                      {ov.van_name} · Driver Van ({ov.driver_name})
+                    </option>
                   ))}
                 </select>
               </Field>
@@ -978,12 +1041,45 @@ dispatchRoutes.post('/dispatch', async (c) => {
   }
 
   const vanRaw = String(body.van_id ?? 'own');
-  const van =
-    vanRaw === 'own'
-      ? null
-      : await c.env.DB.prepare('SELECT id FROM fleet WHERE id = ? AND station = ? AND active = 1')
-          .bind(Number(vanRaw), station)
-          .first<{ id: number }>();
+  let van: { id: number } | null = null;
+  let borrowedVanDriverId: number | null = null;
+  let validOwnedVanChoice = false;
+
+  if (vanRaw === 'own') {
+    validOwnedVanChoice = true;
+  } else if (vanRaw.startsWith('drv-van-')) {
+    const ownerId = Number(vanRaw.slice('drv-van-'.length));
+    if (Number.isInteger(ownerId) && ownerId > 0) {
+      const ownedVan = await c.env.DB.prepare(
+        `SELECT d.id
+         FROM driver_vehicles dv
+         JOIN drivers d ON d.id = dv.driver_id
+         LEFT JOIN driver_van_overrides o ON o.driver_id = d.id AND o.day = ?
+         WHERE d.id = ?
+           AND d.station = ?
+           AND d.status = 'Active'
+           AND dv.stage = 'approved'
+           AND dv.choice = 'own'
+           AND (
+             o.status = 'Available'
+             OR (
+               o.status IS NULL
+               AND EXISTS (SELECT 1 FROM availability a WHERE a.driver_id = d.id AND a.day = ? AND a.status = 'Available')
+             )
+           )`,
+      )
+        .bind(day, ownerId, station, day)
+        .first<{ id: number }>();
+      if (ownedVan) {
+        validOwnedVanChoice = true;
+        borrowedVanDriverId = driverId !== null && ownerId === driverId ? null : ownerId;
+      }
+    }
+  } else {
+    van = await c.env.DB.prepare('SELECT id FROM fleet WHERE id = ? AND station = ? AND active = 1 AND available = 1')
+      .bind(Number(vanRaw), station)
+      .first<{ id: number }>();
+  }
 
   if (driverId !== null) {
     const validDriver = await c.env.DB.prepare(
@@ -995,17 +1091,34 @@ dispatchRoutes.post('/dispatch', async (c) => {
     )
       .bind(day, station, driverId, station)
       .first<{ id: number; name: string; station: Station }>();
-    if (!validDriver || (vanRaw !== 'own' && !van)) {
+    if (!validDriver || (!validOwnedVanChoice && !van)) {
       return c.redirect(
         dispatchUrl(
           day,
           station,
           '&error=' +
             encodeURIComponent(
-              'Select an active driver available at this station (use Availability → Quick Single-Day Update to pull a driver from another station) and a valid van.',
+              'Select an active driver available at this station (use Availability → Quick Single-Day Update to pull a driver from another station) and an available van.',
             ),
         ),
       );
+    }
+
+    if (vanRaw === 'own') {
+      const ownOverride = await c.env.DB.prepare(
+        'SELECT status FROM driver_van_overrides WHERE driver_id = ? AND day = ?',
+      )
+        .bind(driverId, day)
+        .first<{ status: string }>();
+      if (ownOverride?.status === 'Unavailable') {
+        return c.redirect(
+          dispatchUrl(
+            day,
+            station,
+            '&error=' + encodeURIComponent(`${validDriver.name}'s own van is marked Unavailable on ${day}.`),
+          ),
+        );
+      }
     }
 
     const [otherRouteRes, otherAvailRes] = await c.env.DB.batch([
@@ -1101,12 +1214,13 @@ dispatchRoutes.post('/dispatch', async (c) => {
   } else {
     statements.push(
       c.env.DB.prepare(
-        `INSERT INTO routes (day, station, route, driver_id, parcels, van_id, assigned_by, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO routes (day, station, route, driver_id, parcels, van_id, borrowed_van_driver_id, assigned_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(day, station, route) DO UPDATE SET
            driver_id = excluded.driver_id, parcels = excluded.parcels, van_id = excluded.van_id,
+           borrowed_van_driver_id = excluded.borrowed_van_driver_id,
            assigned_by = excluded.assigned_by, updated_at = excluded.updated_at`,
-      ).bind(day, station, row.route, driverId, row.parcels, van?.id ?? null, user.id, now),
+      ).bind(day, station, row.route, driverId, row.parcels, van?.id ?? null, borrowedVanDriverId, user.id, now),
     );
   }
 
@@ -1121,7 +1235,7 @@ dispatchRoutes.post('/dispatch', async (c) => {
     targetType: 'route',
     targetId: `${station}:${day}:${row.route}`,
     station,
-    details: { driverId, vanId: van?.id ?? null, parcels: row.parcels },
+    details: { driverId, vanId: van?.id ?? null, borrowedVanDriverId, parcels: row.parcels },
     ip: getClientIp(c),
     dataKey: c.env.DATA_KEY,
   });
@@ -1157,6 +1271,7 @@ dispatchRoutes.post('/dispatch/event', async (c) => {
 
   let recipientId: number | null = null;
   let recipientVanId: number | null = null;
+  let recipientBorrowedVanDriverId: number | null = null;
   let parcels: number | null = null;
 
   if (kind === 'Split') {
@@ -1200,12 +1315,62 @@ dispatchRoutes.post('/dispatch/event', async (c) => {
       );
     }
 
-    if (vanChoice !== 'own') {
-      const van = await c.env.DB.prepare('SELECT id FROM fleet WHERE id = ? AND station = ? AND active = 1')
+    if (vanChoice === 'own') {
+      const ownOverride = await c.env.DB.prepare(
+        'SELECT status FROM driver_van_overrides WHERE driver_id = ? AND day = ?',
+      )
+        .bind(recipientId, day)
+        .first<{ status: string }>();
+      if (ownOverride?.status === 'Unavailable') {
+        return c.redirect(
+          dispatchUrl(
+            day,
+            station,
+            '&error=' + encodeURIComponent(`${recipientDriver.name}'s own van is marked Unavailable on ${day}.`),
+          ),
+        );
+      }
+    } else if (vanChoice.startsWith('drv-van-')) {
+      const ownerId = Number(vanChoice.slice('drv-van-'.length));
+      if (!Number.isInteger(ownerId) || ownerId <= 0) {
+        return c.redirect(dispatchUrl(day, station, '&error=' + encodeURIComponent('Choose Own van or an available station van.')));
+      }
+      const ownedVan = await c.env.DB.prepare(
+        `SELECT d.id
+         FROM driver_vehicles dv
+         JOIN drivers d ON d.id = dv.driver_id
+         LEFT JOIN driver_van_overrides o ON o.driver_id = d.id AND o.day = ?
+         WHERE d.id = ?
+           AND d.station = ?
+           AND d.status = 'Active'
+           AND dv.stage = 'approved'
+           AND dv.choice = 'own'
+           AND (
+             o.status = 'Available'
+             OR (
+               o.status IS NULL
+               AND EXISTS (SELECT 1 FROM availability a WHERE a.driver_id = d.id AND a.day = ? AND a.status = 'Available')
+             )
+           )`,
+      )
+        .bind(day, ownerId, station, day)
+        .first<{ id: number }>();
+      if (!ownedVan) {
+        return c.redirect(
+          dispatchUrl(
+            day,
+            station,
+            '&error=' + encodeURIComponent('That driver-owned van is unavailable on this day.'),
+          ),
+        );
+      }
+      recipientBorrowedVanDriverId = ownerId === recipientId ? null : ownerId;
+    } else {
+      const van = await c.env.DB.prepare('SELECT id FROM fleet WHERE id = ? AND station = ? AND active = 1 AND available = 1')
         .bind(Number(vanChoice), station)
         .first<{ id: number }>();
       if (!van) {
-        return c.redirect(dispatchUrl(day, station, '&error=' + encodeURIComponent('Choose Own van or a valid station fleet van.')));
+        return c.redirect(dispatchUrl(day, station, '&error=' + encodeURIComponent('Choose Own van or an available station fleet van.')));
       }
       recipientVanId = van.id;
     }
@@ -1223,8 +1388,8 @@ dispatchRoutes.post('/dispatch/event', async (c) => {
 
   await c.env.DB.batch([
     c.env.DB.prepare(
-      `INSERT INTO route_events (day, station, route, kind, source_driver_id, recipient_id, recipient_van_id, parcels, occurred_at, details, recorded_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO route_events (day, station, route, kind, source_driver_id, recipient_id, recipient_van_id, recipient_borrowed_van_driver_id, parcels, occurred_at, details, recorded_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       day,
       station,
@@ -1233,6 +1398,7 @@ dispatchRoutes.post('/dispatch/event', async (c) => {
       assigned.driver_id,
       recipientId,
       recipientVanId,
+      recipientBorrowedVanDriverId,
       parcels,
       new Date().toISOString(),
       details,
@@ -1249,7 +1415,7 @@ dispatchRoutes.post('/dispatch/event', async (c) => {
     targetType: 'route',
     targetId: `${station}:${day}:${routeCode}`,
     station,
-    details: { recipientId, recipientVanId, parcels, details },
+    details: { recipientId, recipientVanId, recipientBorrowedVanDriverId, parcels, details },
     ip: getClientIp(c),
     dataKey: c.env.DATA_KEY,
   });

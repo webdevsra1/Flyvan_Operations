@@ -64,7 +64,7 @@ availabilityRoutes.get('/availability', async (c) => {
       ? `/availability?day=${targetDay}&station=${encodeURIComponent(st)}`
       : `/availability?day=${targetDay}`;
 
-  const [tomorrowAvailRes, savedRes, assignedWeekRes, activeDriversRes] = await c.env.DB.batch([
+  const [tomorrowAvailRes, tomorrowFleetRes, tomorrowOwnedFleetRes, savedRes, assignedWeekRes, activeDriversRes] = await c.env.DB.batch([
     user.isAdmin
       ? c.env.DB.prepare(
           `SELECT a.station, d.name
@@ -80,6 +80,45 @@ availabilityRoutes.get('/availability', async (c) => {
            WHERE a.day = ? AND a.station = ? AND a.status = 'Available' AND d.status = 'Active'
            ORDER BY d.name`,
         ).bind(tomorrow, user.station),
+    user.isAdmin
+      ? c.env.DB.prepare(
+          `SELECT station, name
+           FROM fleet
+           WHERE active = 1 AND available = 1
+           ORDER BY name`,
+        )
+      : c.env.DB.prepare(
+          `SELECT station, name
+           FROM fleet
+           WHERE active = 1 AND available = 1 AND station = ?
+           ORDER BY name`,
+        ).bind(user.station),
+    user.isAdmin
+      ? c.env.DB.prepare(
+          `SELECT d.station, COALESCE(dv.van_name, d.name || ' Own Van') AS name
+           FROM driver_vehicles dv
+           JOIN drivers d ON d.id = dv.driver_id
+           LEFT JOIN availability a ON a.driver_id = d.id AND a.day = ?
+           LEFT JOIN driver_van_overrides o ON o.driver_id = d.id AND o.day = ?
+           WHERE dv.stage = 'approved'
+             AND dv.choice = 'own'
+             AND d.status = 'Active'
+             AND (o.status = 'Available' OR (o.status IS NULL AND a.status = 'Available'))
+           ORDER BY name`,
+        ).bind(tomorrow, tomorrow)
+      : c.env.DB.prepare(
+          `SELECT d.station, COALESCE(dv.van_name, d.name || ' Own Van') AS name
+           FROM driver_vehicles dv
+           JOIN drivers d ON d.id = dv.driver_id
+           LEFT JOIN availability a ON a.driver_id = d.id AND a.day = ?
+           LEFT JOIN driver_van_overrides o ON o.driver_id = d.id AND o.day = ?
+           WHERE dv.stage = 'approved'
+             AND dv.choice = 'own'
+             AND d.status = 'Active'
+             AND d.station = ?
+             AND (o.status = 'Available' OR (o.status IS NULL AND a.status = 'Available'))
+           ORDER BY name`,
+        ).bind(tomorrow, tomorrow, user.station),
     c.env.DB.prepare(
       'SELECT day, station, driver_id, status FROM availability WHERE day BETWEEN ? AND ? ORDER BY day, station',
     ).bind(days[0], days[6]),
@@ -90,6 +129,10 @@ availabilityRoutes.get('/availability', async (c) => {
   ]);
 
   const tomorrowAvailable = tomorrowAvailRes.results as { station: Station; name: string }[];
+  const tomorrowFleetRows = [
+    ...(tomorrowFleetRes.results as { station: Station; name: string }[]),
+    ...(tomorrowOwnedFleetRes.results as { station: Station; name: string }[]),
+  ].sort((a, b) => a.name.localeCompare(b.name));
   const drivers = activeDriversRes.results as ActiveDriverRow[];
   const saved = savedRes.results as AvailabilityRow[];
   const assignedWeekRows = assignedWeekRes.results as { day: string; station: Station; driver_id: number; route: string }[];
@@ -112,13 +155,23 @@ availabilityRoutes.get('/availability', async (c) => {
   }
 
   const summary = [
-    `Flyvan availability · ${tomorrow}`,
+    `Flyvan Driver Availability · ${tomorrow}`,
     ...summaryStations.map((st) => {
       const names = tomorrowAvailable.filter((d) => d.station === st).map((d) => `• ${d.name}`);
       return `${st} (${names.length} available)\n${names.join('\n')}`;
     }),
   ].join('\n\n');
-  const summaryRows = Math.max(6, Math.min(18, summary.split('\n').length + 1));
+  const fleetSummary = [
+    `Flyvan Fleet Availability · ${tomorrow}`,
+    ...summaryStations.map((st) => {
+      const names = tomorrowFleetRows.filter((v) => v.station === st).map((v) => `• ${v.name}`);
+      return `${st} (${names.length} available)\n${names.join('\n')}`;
+    }),
+  ].join('\n\n');
+  const summaryRows = Math.max(
+    6,
+    Math.min(18, Math.max(summary.split('\n').length, fleetSummary.split('\n').length) + 1),
+  );
 
   const error = c.req.query('error');
   const success = c.req.query('success');
@@ -126,7 +179,7 @@ availabilityRoutes.get('/availability', async (c) => {
   return c.html(
     <Layout
       title="Weekly Availability"
-      subtitle="Track Monday–Sunday driver availability and copy tomorrow's roster for WhatsApp."
+      subtitle="Track Monday–Sunday driver and fleet availability and copy tomorrow's lists for WhatsApp."
       user={user}
       activePath="/availability"
       pendingCount={c.get('pendingCount')}
@@ -136,24 +189,55 @@ availabilityRoutes.get('/availability', async (c) => {
       {success && <Alert message={success} tone="success" />}
 
       <Card title={`Tomorrow · ${shortDayLabel(tomorrow)}`}>
-        <div class="grid gap-3 sm:grid-cols-2">
-          {summaryStations.map((st) => (
-            <StatCard
-              label={st}
-              value={tomorrowAvailable.filter((d) => d.station === st).length}
-              hint="Drivers confirmed available"
-              tone="brand"
-            />
-          ))}
-        </div>
+        <div class="grid gap-4 lg:grid-cols-2">
+          <div class="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm font-bold text-slate-900">Flyvan Driver Availability · {tomorrow}</h3>
+            </div>
+            <div class="grid gap-3 sm:grid-cols-2">
+              {summaryStations.map((st) => (
+                <StatCard
+                  label={st}
+                  value={tomorrowAvailable.filter((d) => d.station === st).length}
+                  hint="Drivers available"
+                  tone="brand"
+                />
+              ))}
+            </div>
+            <div class="space-y-2">
+              <textarea id="whatsapp-avail-summary" readonly rows={summaryRows} class="font-mono text-xs leading-relaxed">
+                {summary}
+              </textarea>
+              <div class="flex flex-wrap items-center gap-3">
+                <SecondaryButton label="Copy for WhatsApp" dataCopy="whatsapp-avail-summary" />
+                <span data-copy-status role="status" class="text-xs font-semibold text-emerald-700" />
+              </div>
+            </div>
+          </div>
 
-        <div class="mt-4 space-y-2">
-          <textarea id="whatsapp-avail-summary" readonly rows={summaryRows} class="font-mono text-xs leading-relaxed">
-            {summary}
-          </textarea>
-          <div class="flex flex-wrap items-center gap-3">
-            <SecondaryButton label="Copy for WhatsApp" dataCopy="whatsapp-avail-summary" />
-            <span data-copy-status role="status" class="text-xs font-semibold text-emerald-700" />
+          <div class="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm font-bold text-slate-900">Flyvan Fleet Availability · {tomorrow}</h3>
+            </div>
+            <div class="grid gap-3 sm:grid-cols-2">
+              {summaryStations.map((st) => (
+                <StatCard
+                  label={st}
+                  value={tomorrowFleetRows.filter((v) => v.station === st).length}
+                  hint="Vans available"
+                  tone="success"
+                />
+              ))}
+            </div>
+            <div class="space-y-2">
+              <textarea id="whatsapp-fleet-avail-summary" readonly rows={summaryRows} class="font-mono text-xs leading-relaxed">
+                {fleetSummary}
+              </textarea>
+              <div class="flex flex-wrap items-center gap-3">
+                <SecondaryButton label="Copy for WhatsApp" dataCopy="whatsapp-fleet-avail-summary" />
+                <span data-copy-status role="status" class="text-xs font-semibold text-emerald-700" />
+              </div>
+            </div>
           </div>
         </div>
       </Card>
