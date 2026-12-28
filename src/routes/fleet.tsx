@@ -585,14 +585,19 @@ fleetRoutes.get('/fleet', async (c) => {
           <div class="flex flex-wrap items-center gap-1.5">
             {insBadge && <Badge text={insBadge.text} tone={insBadge.tone} />}
             {safetyBadge && <Badge text={safetyBadge.text} tone={safetyBadge.tone} />}
-            <form method="post" action={`/fleet/${v.id}/availability`} class="inline-flex items-center">
+            <form
+              method="post"
+              action={`/fleet/${v.id}/availability`}
+              data-fleet-avail-form={`van-${v.id}`}
+              class="inline-flex items-center"
+            >
               <input type="hidden" name="available" value={v.available === 1 ? '0' : '1'} />
               <button
                 type="submit"
-                class={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                class={`inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition cursor-pointer ${
                   v.available === 1
-                    ? 'border border-emerald-300 bg-emerald-100 text-emerald-900 hover:bg-rose-100 hover:border-rose-300 hover:text-rose-900'
-                    : 'border border-rose-300 bg-rose-100 text-rose-900 hover:bg-emerald-100 hover:border-emerald-300 hover:text-emerald-900'
+                    ? 'bg-emerald-600 hover:bg-rose-600'
+                    : 'bg-rose-600 hover:bg-emerald-600'
                 }`}
                 title={v.available === 1 ? 'Click to mark Unavailable (e.g. workshop)' : 'Click to mark Available'}
               >
@@ -611,9 +616,13 @@ fleetRoutes.get('/fleet', async (c) => {
               {v.active === 0 ? (
                 <Badge text="Inactive" tone="red" />
               ) : v.available === 1 ? (
-                <Badge text="Available" tone="green" />
+                <span data-fleet-avail-badge={`van-${v.id}`}>
+                  <Badge text="Available" tone="green" />
+                </span>
               ) : (
-                <Badge text="Unavailable" tone="red" />
+                <span data-fleet-avail-badge={`van-${v.id}`}>
+                  <Badge text="Unavailable" tone="red" />
+                </span>
               )}
               {missingReasons.map((reason) => (
                 <Badge text={reason} tone="red" />
@@ -1551,9 +1560,13 @@ fleetRoutes.get('/fleet', async (c) => {
                             {v.active === 0 ? (
                               <Badge text="Inactive" tone="red" />
                             ) : v.available === 1 ? (
-                              <Badge text="Available" tone="green" />
+                              <span data-fleet-avail-badge={`van-${v.id}`}>
+                                <Badge text="Available" tone="green" />
+                              </span>
                             ) : (
-                              <Badge text="Unavailable" tone="red" />
+                              <span data-fleet-avail-badge={`van-${v.id}`}>
+                                <Badge text="Unavailable" tone="red" />
+                              </span>
                             )}
                             {missingReasons.length > 0 && (
                               <Badge text={missingReasons[0]} tone="red" />
@@ -1614,9 +1627,13 @@ fleetRoutes.get('/fleet', async (c) => {
                             {d.status === 'Inactive' ? (
                               <Badge text="Inactive" tone="red" />
                             ) : availToday ? (
-                              <Badge text={overrideToday === 'Available' ? 'Available (Manual)' : 'Available Today'} tone="green" />
+                              <span data-owned-today-badge={`owned-${d.driver_id}`} data-badge-mode="short">
+                                <Badge text={overrideToday === 'Available' ? 'Available (Manual)' : 'Available Today'} tone="green" />
+                              </span>
                             ) : (
-                              <Badge text={overrideToday === 'Unavailable' ? 'Unavailable (Manual)' : 'Unavailable Today'} tone="red" />
+                              <span data-owned-today-badge={`owned-${d.driver_id}`} data-badge-mode="short">
+                                <Badge text={overrideToday === 'Unavailable' ? 'Unavailable (Manual)' : 'Unavailable Today'} tone="red" />
+                              </span>
                             )}
                             {missingReasons.length > 0 && <Badge text={missingReasons[0]} tone="red" />}
                             {insBadge && <Badge text={insBadge.shortText} tone={insBadge.tone} />}
@@ -1679,16 +1696,20 @@ fleetRoutes.get('/fleet', async (c) => {
                   ← All Vehicles Overview
                 </button>
                 <div class="flex flex-wrap items-center gap-1.5">
-                  {availToday ? (
-                    <Badge text={`Today: Available${overrideToday === 'Available' ? ' (Manual)' : ''}`} tone="green" />
-                  ) : (
-                    <Badge text={`Today: Unavailable${overrideToday === 'Unavailable' ? ' (Manual)' : ' (Driver off)'}`} tone="red" />
-                  )}
-                  {availTomorrow ? (
-                    <Badge text={`Tomorrow: Available${overrideTomorrow === 'Available' ? ' (Manual)' : ''}`} tone="green" />
-                  ) : (
-                    <Badge text={`Tomorrow: Unavailable${overrideTomorrow === 'Unavailable' ? ' (Manual)' : ' (Driver off)'}`} tone="amber" />
-                  )}
+                  <span data-owned-today-badge={`owned-${d.driver_id}`} data-badge-mode="detail">
+                    {availToday ? (
+                      <Badge text={`Today: Available${overrideToday === 'Available' ? ' (Manual)' : ''}`} tone="green" />
+                    ) : (
+                      <Badge text={`Today: Unavailable${overrideToday === 'Unavailable' ? ' (Manual)' : ' (Driver off)'}`} tone="red" />
+                    )}
+                  </span>
+                  <span data-owned-tomorrow-badge={`owned-${d.driver_id}`}>
+                    {availTomorrow ? (
+                      <Badge text={`Tomorrow: Available${overrideTomorrow === 'Available' ? ' (Manual)' : ''}`} tone="green" />
+                    ) : (
+                      <Badge text={`Tomorrow: Unavailable${overrideTomorrow === 'Unavailable' ? ' (Manual)' : ' (Driver off)'}`} tone="amber" />
+                    )}
+                  </span>
                   {insBadge && <Badge text={insBadge.text} tone={insBadge.tone} />}
                   {safetyBadge && <Badge text={safetyBadge.text} tone={safetyBadge.tone} />}
                 </div>
@@ -1788,13 +1809,19 @@ fleetRoutes.get('/fleet', async (c) => {
                   <div class="rounded-xl border border-slate-200 bg-white p-3.5 text-sm">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <p class="text-xs font-bold uppercase tracking-wide text-slate-700">1-Day Van Availability Override</p>
+                        <p class="text-xs font-bold uppercase tracking-wide text-slate-700">Van Availability</p>
                         <p class="text-xs text-slate-500">
-                          Auto follows driver&apos;s availability (Today: <strong>{driverAvailToday ? 'Available' : 'Not Available'}</strong> · Tomorrow ({tomorrow}): <strong>{driverAvailTomorrow ? 'Available' : 'Not Available'}</strong>). Manual override applies for 1 selected day only.
+                          Auto follows driver&apos;s availability (Today: <strong>{driverAvailToday ? 'Available' : 'Not Available'}</strong> · Tomorrow ({tomorrow}): <strong>{driverAvailTomorrow ? 'Available' : 'Not Available'}</strong>).
                         </p>
                       </div>
+                      <span data-owned-avail-status class="text-xs font-semibold text-emerald-700" />
                     </div>
-                    <form method="post" action={`/fleet/owned/${d.driver_id}/availability`} class="mt-2.5 flex flex-wrap items-end gap-2">
+                    <form
+                      method="post"
+                      action={`/fleet/owned/${d.driver_id}/availability`}
+                      data-fleet-owned-avail-form={`owned-${d.driver_id}`}
+                      class="mt-2.5 flex flex-wrap items-end gap-2"
+                    >
                       <label class="text-xs font-semibold text-slate-700">
                         Date
                         <input
@@ -1811,7 +1838,7 @@ fleetRoutes.get('/fleet', async (c) => {
                         value="Available"
                         class="inline-flex h-9 items-center rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
                       >
-                        Mark Available (1 Day)
+                        Mark Available
                       </button>
                       <button
                         type="submit"
@@ -1819,7 +1846,7 @@ fleetRoutes.get('/fleet', async (c) => {
                         value="Unavailable"
                         class="inline-flex h-9 items-center rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer"
                       >
-                        Mark Unavailable (1 Day)
+                        Mark Unavailable
                       </button>
                       <button
                         type="submit"
@@ -2397,13 +2424,18 @@ fleetRoutes.get('/fleet/:id/registration', async (c) => {
 fleetRoutes.post('/fleet/:id/availability', async (c) => {
   const user = c.get('user');
   if (!user) return c.redirect('/login');
+  const isAsync = c.req.header('X-Flyvan-Async') === '1';
 
   const id = Number(c.req.param('id'));
-  const van = await c.env.DB.prepare('SELECT id, name, station, active FROM fleet WHERE id = ?')
-    .bind(id)
-    .first<{ id: number; name: string; station: Station; active: number }>();
-  if (!van) return c.redirect('/fleet?error=' + encodeURIComponent('Van not found.'));
-  if (!stationAllowed(user, van.station)) return c.text('Access restricted to your station.', 403);
+  const van = await c.env.DB.prepare('SELECT * FROM fleet WHERE id = ?').bind(id).first<FleetRow>();
+  if (!van) {
+    if (isAsync) return c.json({ ok: false, error: 'Van not found.' }, 404);
+    return c.redirect('/fleet?error=' + encodeURIComponent('Van not found.'));
+  }
+  if (!stationAllowed(user, van.station)) {
+    if (isAsync) return c.json({ ok: false, error: 'Access restricted to your station.' }, 403);
+    return c.text('Access restricted to your station.', 403);
+  }
 
   const body = await c.req.parseBody();
   const nextVal = String(body.available ?? '') === '0' ? 0 : 1;
@@ -2423,6 +2455,34 @@ fleetRoutes.post('/fleet/:id/availability', async (c) => {
     dataKey: c.env.DATA_KEY,
   });
 
+  if (isAsync) {
+    const today = dayNow();
+    const insBadge = vehicleExpiryBadge('Insurance', van.insurance_expiry, today);
+    const safetyBadge = vehicleExpiryBadge('Safety', van.safety_expiry, today);
+    const hasMissing =
+      !van.registration_r2_key ||
+      !van.insurance_expiry ||
+      Boolean(insBadge && insBadge.daysLeft <= 0) ||
+      !van.safety_expiry ||
+      Boolean(safetyBadge && safetyBadge.daysLeft <= 0) ||
+      (van.ownership === 'Rental' &&
+        (!van.rental_start_date ||
+          !van.rental_end_date ||
+          van.rental_days === null ||
+          van.rental_days <= 0 ||
+          van.rental_cost_cents === null ||
+          van.rental_cost_cents <= 0));
+    const isRed = van.active !== 1 || nextVal !== 1 || hasMissing;
+    return c.json({
+      ok: true,
+      id,
+      available: nextVal === 1,
+      active: van.active === 1,
+      hasMissing,
+      isRed,
+    });
+  }
+
   return c.redirect(
     `/fleet?success=${encodeURIComponent(`${van.name} marked ${nextVal === 1 ? 'Available' : 'Unavailable'}.`)}#van-${id}`,
   );
@@ -2431,24 +2491,46 @@ fleetRoutes.post('/fleet/:id/availability', async (c) => {
 fleetRoutes.post('/fleet/owned/:driverId/availability', async (c) => {
   const user = c.get('user');
   if (!user) return c.redirect('/login');
+  const isAsync = c.req.header('X-Flyvan-Async') === '1';
 
   const driverId = Number(c.req.param('driverId'));
   const driver = await c.env.DB.prepare(
-    `SELECT d.id, d.name, d.station, dv.van_name
+    `SELECT d.id, d.name, d.station, d.status,
+            dv.van_name, dv.make, dv.model, dv.year, dv.plate, dv.insurance_expiry, dv.safety_expiry, dv.r2_key
      FROM drivers d
      JOIN driver_vehicles dv ON dv.driver_id = d.id AND dv.stage = 'approved' AND dv.choice = 'own'
      WHERE d.id = ? AND d.status != 'Quit'`,
   )
     .bind(driverId)
-    .first<{ id: number; name: string; station: Station; van_name: string | null }>();
-  if (!driver) return c.redirect('/fleet?error=' + encodeURIComponent('Driver-owned van not found.'));
-  if (!stationAllowed(user, driver.station)) return c.text('Access restricted to your station.', 403);
+    .first<{
+      id: number;
+      name: string;
+      station: Station;
+      status: string;
+      van_name: string | null;
+      make: string | null;
+      model: string | null;
+      year: number | null;
+      plate: string | null;
+      insurance_expiry: string | null;
+      safety_expiry: string | null;
+      r2_key: string | null;
+    }>();
+  if (!driver) {
+    if (isAsync) return c.json({ ok: false, error: 'Driver-owned van not found.' }, 404);
+    return c.redirect('/fleet?error=' + encodeURIComponent('Driver-owned van not found.'));
+  }
+  if (!stationAllowed(user, driver.station)) {
+    if (isAsync) return c.json({ ok: false, error: 'Access restricted to your station.' }, 403);
+    return c.text('Access restricted to your station.', 403);
+  }
 
   const body = await c.req.parseBody();
   const day = String(body.day ?? '').trim();
   const status = String(body.status ?? '').trim();
 
   if (!validDay(day) || !['Available', 'Unavailable', 'Auto'].includes(status)) {
+    if (isAsync) return c.json({ ok: false, error: 'Choose a valid date and availability status.' }, 400);
     return c.redirect(`/fleet?error=${encodeURIComponent('Choose a valid date and availability override.')}#owned-${driverId}`);
   }
 
@@ -2479,10 +2561,65 @@ fleetRoutes.post('/fleet/owned/:driverId/availability', async (c) => {
     dataKey: c.env.DATA_KEY,
   });
 
+  if (isAsync) {
+    const today = dayNow();
+    const tomorrow = offsetDay(today, 1);
+    const [availRes, overrideRes] = await c.env.DB.batch([
+      c.env.DB.prepare("SELECT day FROM availability WHERE driver_id = ? AND day IN (?, ?) AND status = 'Available'").bind(
+        driverId,
+        today,
+        tomorrow,
+      ),
+      c.env.DB.prepare('SELECT day, status FROM driver_van_overrides WHERE driver_id = ? AND day IN (?, ?)').bind(
+        driverId,
+        today,
+        tomorrow,
+      ),
+    ]);
+    const availSet = new Set((availRes.results as { day: string }[]).map((r) => r.day));
+    const overrideMap = new Map(
+      (overrideRes.results as { day: string; status: 'Available' | 'Unavailable' }[]).map((r) => [r.day, r.status]),
+    );
+    const driverAvailToday = availSet.has(today);
+    const driverAvailTomorrow = availSet.has(tomorrow);
+    const overrideToday = overrideMap.get(today) ?? null;
+    const overrideTomorrow = overrideMap.get(tomorrow) ?? null;
+    const availToday = driver.status === 'Active' && (overrideToday ? overrideToday === 'Available' : driverAvailToday);
+    const availTomorrow =
+      driver.status === 'Active' && (overrideTomorrow ? overrideTomorrow === 'Available' : driverAvailTomorrow);
+    const insBadge = vehicleExpiryBadge('Insurance', driver.insurance_expiry, today);
+    const safetyBadge = vehicleExpiryBadge('Safety', driver.safety_expiry, today);
+    const hasMissing =
+      !driver.make ||
+      !driver.model ||
+      !driver.year ||
+      !driver.plate ||
+      !driver.r2_key ||
+      !driver.insurance_expiry ||
+      Boolean(insBadge && insBadge.daysLeft <= 0) ||
+      !driver.safety_expiry ||
+      Boolean(safetyBadge && safetyBadge.daysLeft <= 0);
+    const isRed = driver.status === 'Inactive' || !availToday || hasMissing;
+    return c.json({
+      ok: true,
+      driverId,
+      day,
+      status,
+      today,
+      tomorrow,
+      driverStatus: driver.status,
+      availToday,
+      availTomorrow,
+      overrideToday,
+      overrideTomorrow,
+      isRed,
+    });
+  }
+
   const label = driver.van_name || `${driver.name}'s van`;
   const msg =
     status === 'Auto'
       ? `${label} reset to Auto (driver availability) for ${day}.`
-      : `${label} manually marked ${status} for ${day} (1 day).`;
+      : `${label} marked ${status} for ${day}.`;
   return c.redirect(`/fleet?success=${encodeURIComponent(msg)}#owned-${driverId}`);
 });

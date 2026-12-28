@@ -411,6 +411,11 @@
     background-color: rgba(16, 185, 129, 0.08);
   }
 
+  html.dark .bg-emerald-100,
+  html.dark .hover\:bg-emerald-100:hover {
+    background-color: rgba(16, 185, 129, 0.25);
+  }
+
   html.dark .border-emerald-200,
   html.dark .border-emerald-300 {
     border-color: rgba(52, 211, 153, 0.38);

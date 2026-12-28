@@ -1166,27 +1166,32 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     });
     expect(decodeURIComponent(assignUnavailVan.headers.get('location') ?? '')).toContain('available van');
 
-    await admin.request('/fleet/1/availability', {
+    const asyncAvailRes = await admin.request('/fleet/1/availability', {
       method: 'POST',
+      headers: { 'X-Flyvan-Async': '1' },
       form: { available: '1' },
     });
+    expect(asyncAvailRes.status).toBe(200);
+    expect(await asyncAvailRes.json()).toMatchObject({ ok: true, id: 1, available: true });
 
-    // Driver-owned 1-day manual availability override + Flyvan Fleet Availability card + borrowed van post-WSIB billing
+    // Driver-owned availability override + Flyvan Fleet Availability card + borrowed van post-WSIB billing
+    expect(fleetUnavailHtml).toContain('>Mark Available<');
+    expect(fleetUnavailHtml).not.toContain('Mark Available (1 Day)');
+
     const tomorrowDay = offsetDay(today, 1);
     const availBeforeOverride = await (await admin.request('/availability')).text();
     expect(availBeforeOverride).toContain(`Flyvan Driver Availability · ${tomorrowDay}`);
     expect(availBeforeOverride).toContain(`Flyvan Fleet Availability · ${tomorrowDay}`);
     expect(availBeforeOverride).not.toContain('• TG02');
 
-    // Mark TG02 manually Available for tomorrow (1 day) and for Tuesday (dispatch day)
-    expect(
-      (
-        await admin.request('/fleet/owned/5/availability', {
-          method: 'POST',
-          form: { day: tomorrowDay, status: 'Available' },
-        })
-      ).status,
-    ).toBe(302);
+    // Mark TG02 manually Available for tomorrow via non-refreshing async endpoint and for Tuesday (dispatch day)
+    const asyncOwnedRes = await admin.request('/fleet/owned/5/availability', {
+      method: 'POST',
+      headers: { 'X-Flyvan-Async': '1' },
+      form: { day: tomorrowDay, status: 'Available' },
+    });
+    expect(asyncOwnedRes.status).toBe(200);
+    expect(await asyncOwnedRes.json()).toMatchObject({ ok: true, driverId: 5, availTomorrow: true });
     expect(
       (
         await admin.request('/fleet/owned/5/availability', {

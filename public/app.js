@@ -1433,4 +1433,154 @@
   };
   syncAddDriverVanHash();
   window.addEventListener('hashchange', syncAddDriverVanHash);
+
+  // Toggle Fleet & Driver-Owned Van availability without refreshing the page
+  const setTileRedGreen = (el, isRed, isRow) => {
+    if (!el) return;
+    el.classList.toggle('border-l-rose-400', isRed);
+    el.classList.toggle('bg-rose-50/25', isRed);
+    el.classList.toggle('border-l-emerald-500', !isRed);
+    el.classList.toggle('bg-emerald-50/25', !isRed);
+    if (isRow) {
+      el.classList.toggle('hover:bg-rose-50/45', isRed);
+      el.classList.toggle('hover:bg-emerald-50/45', !isRed);
+    }
+  };
+
+  const setBadgeTone = (wrap, text, tone) => {
+    if (!wrap) return;
+    const badge = wrap.querySelector('span');
+    if (!badge) return;
+    badge.textContent = text;
+    badge.classList.remove(
+      'bg-emerald-50',
+      'text-emerald-700',
+      'ring-emerald-200',
+      'bg-rose-50',
+      'text-rose-700',
+      'ring-rose-200',
+      'bg-amber-50',
+      'text-amber-800',
+      'ring-amber-200',
+    );
+    if (tone === 'green') badge.classList.add('bg-emerald-50', 'text-emerald-700', 'ring-emerald-200');
+    else if (tone === 'amber') badge.classList.add('bg-amber-50', 'text-amber-800', 'ring-amber-200');
+    else badge.classList.add('bg-rose-50', 'text-rose-700', 'ring-rose-200');
+  };
+
+  for (const form of document.querySelectorAll('form[data-fleet-avail-form]')) {
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const key = form.getAttribute('data-fleet-avail-form') || '';
+      const btn = form.querySelector('button[type="submit"]');
+      const hidden = form.querySelector('input[name="available"]');
+      if (!btn || !hidden) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch(form.action, {
+          method: 'POST',
+          headers: { 'X-Flyvan-Async': '1' },
+          body: new FormData(form),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok) {
+          form.submit();
+          return;
+        }
+        const avail = Boolean(data.available);
+        hidden.value = avail ? '0' : '1';
+        btn.textContent = avail ? 'Available · Mark Unavailable' : 'Unavailable · Mark Available';
+        btn.title = avail ? 'Click to mark Unavailable (e.g. workshop)' : 'Click to mark Available';
+        btn.classList.toggle('bg-emerald-600', avail);
+        btn.classList.toggle('hover:bg-rose-600', avail);
+        btn.classList.toggle('bg-rose-600', !avail);
+        btn.classList.toggle('hover:bg-emerald-600', !avail);
+
+        for (const wrap of document.querySelectorAll(`[data-fleet-avail-badge="${key}"]`)) {
+          setBadgeTone(wrap, avail ? 'Available' : 'Unavailable', avail ? 'green' : 'red');
+        }
+        setTileRedGreen(document.getElementById(key), Boolean(data.isRed), false);
+        setTileRedGreen(document.querySelector(`tr[data-fleet-select="${key}"]`), Boolean(data.isRed), true);
+
+        const opt = document.querySelector(`select[data-fleet-picker] option[value="${key}"]`);
+        if (opt) {
+          const clean = (opt.textContent || '').replace(/ \((?:Unavailable|Check fields)\)$/, '');
+          if (!data.active) opt.textContent = clean;
+          else if (!avail) opt.textContent = `${clean} (Unavailable)`;
+          else if (data.hasMissing) opt.textContent = `${clean} (Check fields)`;
+          else opt.textContent = clean;
+        }
+      } catch {
+        form.submit();
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  for (const form of document.querySelectorAll('form[data-fleet-owned-avail-form]')) {
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const key = form.getAttribute('data-fleet-owned-avail-form') || '';
+      const submitter = event.submitter;
+      const fd = new FormData(form);
+      if (submitter && submitter.name && submitter.value) {
+        fd.set(submitter.name, submitter.value);
+      }
+      const buttons = Array.from(form.querySelectorAll('button[type="submit"]'));
+      for (const b of buttons) b.disabled = true;
+      const statusEl = form.parentElement?.querySelector('[data-owned-avail-status]');
+      try {
+        const res = await fetch(form.action, {
+          method: 'POST',
+          headers: { 'X-Flyvan-Async': '1' },
+          body: fd,
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok) {
+          if (statusEl) statusEl.textContent = data?.error || 'Could not update availability.';
+          return;
+        }
+        const availToday = Boolean(data.availToday);
+        const availTomorrow = Boolean(data.availTomorrow);
+        for (const wrap of document.querySelectorAll(`[data-owned-today-badge="${key}"]`)) {
+          const isShort = wrap.getAttribute('data-badge-mode') === 'short';
+          const text = availToday
+            ? isShort
+              ? data.overrideToday === 'Available'
+                ? 'Available (Manual)'
+                : 'Available Today'
+              : `Today: Available${data.overrideToday === 'Available' ? ' (Manual)' : ''}`
+            : isShort
+              ? data.overrideToday === 'Unavailable'
+                ? 'Unavailable (Manual)'
+                : 'Unavailable Today'
+              : `Today: Unavailable${data.overrideToday === 'Unavailable' ? ' (Manual)' : ' (Driver off)'}`;
+          setBadgeTone(wrap, text, availToday ? 'green' : 'red');
+        }
+        for (const wrap of document.querySelectorAll(`[data-owned-tomorrow-badge="${key}"]`)) {
+          const text = availTomorrow
+            ? `Tomorrow: Available${data.overrideTomorrow === 'Available' ? ' (Manual)' : ''}`
+            : `Tomorrow: Unavailable${data.overrideTomorrow === 'Unavailable' ? ' (Manual)' : ' (Driver off)'}`;
+          setBadgeTone(wrap, text, availTomorrow ? 'green' : 'amber');
+        }
+        setTileRedGreen(document.getElementById(key), Boolean(data.isRed), false);
+        setTileRedGreen(document.querySelector(`tr[data-fleet-select="${key}"]`), Boolean(data.isRed), true);
+
+        const opt = document.querySelector(`select[data-fleet-picker] option[value="${key}"]`);
+        if (opt) {
+          const clean = (opt.textContent || '').replace(/ \(Unavailable\)$/, '');
+          opt.textContent = data.driverStatus === 'Inactive' ? clean : !availToday ? `${clean} (Unavailable)` : clean;
+        }
+        if (statusEl) {
+          statusEl.textContent =
+            data.status === 'Auto' ? `Reset to Auto for ${data.day}` : `Marked ${data.status} for ${data.day}`;
+        }
+      } catch {
+        form.submit();
+      } finally {
+        for (const b of buttons) b.disabled = false;
+      }
+    });
+  }
 })();
