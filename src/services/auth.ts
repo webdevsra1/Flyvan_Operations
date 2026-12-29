@@ -116,7 +116,7 @@ export async function issueSession(c: AppContext, userId: number): Promise<void>
   setCookie(c, cookieNameForUrl(url), rawToken, {
     path: '/',
     httpOnly: true,
-    sameSite: 'Strict',
+    sameSite: 'Lax',
     secure,
     maxAge: Math.floor(SESSION_TTL_MS / 1000),
   });
@@ -127,7 +127,7 @@ export async function clearSession(c: AppContext, tokenHash?: string): Promise<v
     await c.env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
   }
   const url = new URL(c.req.url);
-  deleteCookie(c, cookieNameForUrl(url), { path: '/' });
+  deleteCookie(c, cookieNameForUrl(url), { path: '/', secure: isSecureOrigin(url), httpOnly: true, sameSite: 'Lax' });
 }
 
 export async function revokeUserSessions(db: D1Database, userId: number): Promise<void> {

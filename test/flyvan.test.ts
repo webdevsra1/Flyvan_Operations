@@ -1428,14 +1428,31 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
       body: new URLSearchParams({ username: 'owneradmin', password: 'StrongAdminPassword123!' }).toString(),
     });
     const httpsCookie = httpsLoginRes.headers.get('set-cookie')!.split(';')[0];
+    expect(httpsLoginRes.headers.get('set-cookie')).toContain('SameSite=Lax');
     const oauthStartRes = await SELF.fetch('https://ops.flyvanexpress.com/backups/oauth/start', {
       redirect: 'manual',
       headers: { cookie: httpsCookie },
     });
     expect(oauthStartRes.status).toBe(302);
     expect(oauthStartRes.headers.get('location')).toContain('https://accounts.google.com/o/oauth2/v2/auth');
-    expect(oauthStartRes.headers.get('set-cookie')).toContain('__Host-flyvan-gdrive-state=');
-    expect(oauthStartRes.headers.get('set-cookie')).toContain('Path=/');
+    const stateSetCookie = oauthStartRes.headers.get('set-cookie')!;
+    expect(stateSetCookie).toContain('__Host-flyvan-gdrive-state=');
+    expect(stateSetCookie).toContain('Path=/');
+    const stateParam = new URL(oauthStartRes.headers.get('location')!).searchParams.get('state')!;
+    const stateCookiePair = stateSetCookie.split(';')[0];
+
+    // Simulate returning from Google WITHOUT the session cookie (only __Host-flyvan-gdrive-state):
+    // callback should still validate sealed state, exchange/attempt code, and re-issue session cookie (not bounce to /login)
+    const callbackNoSession = await SELF.fetch(
+      `https://ops.flyvanexpress.com/backups/oauth/callback?state=${encodeURIComponent(stateParam)}`,
+      {
+        redirect: 'manual',
+        headers: { cookie: stateCookiePair },
+      },
+    );
+    expect(callbackNoSession.status).toBe(302);
+    expect(callbackNoSession.headers.get('location')).toContain('/backups?error=Missing%20Google%20authorization%20code');
+    expect(callbackNoSession.headers.get('set-cookie')).toContain('__Host-flyvan=');
 
     await saveAppSetting(env.DB, 'gdrive_refresh_token', 'mock-refresh-token', env.DATA_KEY);
     await saveAppSetting(env.DB, 'gdrive_connected_email', 'connect@flyvanexpress.com', env.DATA_KEY);

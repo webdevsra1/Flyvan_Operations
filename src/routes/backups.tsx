@@ -1,10 +1,10 @@
 import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { dayNow, formatTorontoTimestamp } from '../lib/constants';
-import { randomToken, timingSafeEqualStr } from '../lib/crypto';
+import { randomToken, sealText, timingSafeEqualStr, unsealText } from '../lib/crypto';
 import { emailSchema } from '../lib/validation';
 import { recordAudit } from '../services/audit';
-import { getClientIp, isSecureOrigin, type AppVariables } from '../services/auth';
+import { getClientIp, isSecureOrigin, issueSession, type AppVariables } from '../services/auth';
 import {
   formatBackupBytes,
   isBackupConfigured,
@@ -325,7 +325,12 @@ backupRoutes.get('/backups/oauth/start', async (c) => {
 
   const url = new URL(c.req.url);
   const state = randomToken(24);
-  setCookie(c, oauthStateCookieName(url), state, {
+  const sealedState = await sealText(
+    JSON.stringify({ state, userId: user.id, exp: Date.now() + 600_000 }),
+    'gdrive-oauth-state',
+    c.env.DATA_KEY,
+  );
+  setCookie(c, oauthStateCookieName(url), sealedState, {
     httpOnly: true,
     secure: isSecureOrigin(url),
     sameSite: 'Lax',
@@ -343,14 +348,44 @@ backupRoutes.get('/backups/oauth/start', async (c) => {
 });
 
 backupRoutes.get('/backups/oauth/callback', async (c) => {
-  const user = c.get('user');
-  if (!user) return c.redirect('/login');
-  if (!user.isAdmin) return c.text('Admin access required.', 403);
-
   const url = new URL(c.req.url);
   const cookieName = oauthStateCookieName(url);
-  const expectedState = getCookie(c, cookieName) ?? '';
-  deleteCookie(c, cookieName, { path: '/' });
+  const rawSealedState = getCookie(c, cookieName) ?? '';
+  deleteCookie(c, cookieName, { path: '/', secure: isSecureOrigin(url), httpOnly: true, sameSite: 'Lax' });
+
+  let parsedState: { state?: string; userId?: number; exp?: number } | null = null;
+  if (rawSealedState) {
+    try {
+      parsedState = JSON.parse(await unsealText(rawSealedState, 'gdrive-oauth-state', c.env.DATA_KEY));
+    } catch {
+      parsedState = null;
+    }
+  }
+
+  let actor = c.get('user');
+  if (!actor && parsedState?.userId && parsedState.exp && parsedState.exp > Date.now()) {
+    const adminRow = await c.env.DB.prepare(
+      "SELECT id, username, full_name FROM users WHERE id = ? AND role = 'admin' AND active = 1",
+    )
+      .bind(parsedState.userId)
+      .first<{ id: number; username: string; full_name: string }>();
+    if (adminRow) {
+      await issueSession(c, adminRow.id);
+      actor = {
+        id: adminRow.id,
+        username: adminRow.username,
+        fullName: adminRow.full_name,
+        role: 'admin',
+        station: null,
+        mustChangePassword: false,
+        isAdmin: true,
+        tokenHash: '',
+      };
+    }
+  }
+
+  if (!actor) return c.redirect('/login');
+  if (!actor.isAdmin) return c.text('Admin access required.', 403);
 
   const oauthError = c.req.query('error');
   if (oauthError) {
@@ -358,8 +393,15 @@ backupRoutes.get('/backups/oauth/callback', async (c) => {
   }
 
   const state = c.req.query('state') ?? '';
+  const expectedState = parsedState?.state ?? '';
   const code = c.req.query('code') ?? '';
-  if (!expectedState || !state || !(await timingSafeEqualStr(expectedState, state))) {
+  if (
+    !expectedState ||
+    !parsedState?.exp ||
+    parsedState.exp <= Date.now() ||
+    !state ||
+    !(await timingSafeEqualStr(expectedState, state))
+  ) {
     return c.redirect('/backups?error=' + encodeURIComponent('Invalid or expired Google OAuth state. Please try again.'));
   }
   if (!code) {
@@ -385,8 +427,8 @@ backupRoutes.get('/backups/oauth/callback', async (c) => {
 
     await recordAudit({
       db: c.env.DB,
-      actorUserId: user.id,
-      actorUsername: user.username,
+      actorUserId: actor.id,
+      actorUsername: actor.username,
       action: 'backup_gdrive_connected',
       targetType: 'backup',
       targetId: exchanged.email || 'gdrive',
