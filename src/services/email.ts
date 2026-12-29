@@ -260,3 +260,37 @@ export async function sendInvoicePdfEmail(params: {
     attachments: [params.attachment],
   });
 }
+
+export async function sendBackupFailureEmail(params: {
+  env: Env;
+  to: string;
+  day: string;
+  triggerKind: string;
+  errorMessage: string;
+}): Promise<EmailSendResult> {
+  const html = `
+    <div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1e293b;line-height:1.5;max-width:600px;margin:0 auto;">
+      <h2 style="color:#be123c;margin-bottom:8px;">Flyvan Backup Failed (${escapeHtml(params.day)})</h2>
+      <p>The automated Google Drive backup (<strong>${escapeHtml(params.triggerKind)}</strong>) failed.</p>
+      <p style="background:#fff1f2;border:1px solid #fecdd3;border-radius:8px;padding:12px;color:#9f1239;font-family:monospace;font-size:13px;">${escapeHtml(params.errorMessage)}</p>
+      <p style="font-size:13px;color:#475569;">Sign in to Flyvan Operations &rarr; <strong>Backups</strong> to reconnect Google Drive or run a manual backup.</p>
+      <p style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;padding-top:12px;margin-top:24px;">Flyvan Express Operations · Ottawa &amp; Pembroke</p>
+    </div>
+  `.trim();
+
+  const text = [
+    `Flyvan Google Drive Backup Failed (${params.day})`,
+    `Trigger: ${params.triggerKind}`,
+    `Error: ${params.errorMessage}`,
+    '',
+    'Open Flyvan Operations -> Backups to inspect or retry.',
+  ].join('\n');
+
+  return sendResendEmail({
+    env: params.env,
+    to: params.to,
+    subject: `[Alert] Flyvan Backup Failed · ${params.day}`,
+    html,
+    text,
+  });
+}

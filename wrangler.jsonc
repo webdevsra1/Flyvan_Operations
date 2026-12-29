@@ -67,6 +67,6 @@
     "binding": "AI"
   },
   "triggers": {
-    "crons": ["0 8 * * *"]
+    "crons": ["0 4,5,8 * * *"]
   }
 }

@@ -1,8 +1,9 @@
 import { Hono } from 'hono';
-import { dayNow, weekdayIndex } from './lib/constants';
+import { dayNow, torontoHourNow, weekdayIndex } from './lib/constants';
 import { assertValidDataKey } from './lib/crypto';
 import { logJson } from './services/audit';
 import { getSessionUser, isSecureOrigin, type AppVariables } from './services/auth';
+import { hasCronBackupRunToday, isBackupConfigured, loadBackupSettings, runGoogleDriveBackup } from './services/backup';
 import { ensureSchema } from './services/schema';
 import { authRoutes } from './routes/auth';
 import { userRoutes } from './routes/users';
@@ -14,6 +15,7 @@ import { availabilityRoutes } from './routes/availability';
 import { dispatchRoutes } from './routes/dispatch';
 import { financeRoutes } from './routes/finance';
 import { auditRoutes } from './routes/audit';
+import { backupRoutes } from './routes/backups';
 import { dashboardRoutes } from './routes/dashboard';
 import { ErrorPage } from './views/layout';
 
@@ -134,6 +136,7 @@ app.route('/', availabilityRoutes);
 app.route('/', dispatchRoutes);
 app.route('/', financeRoutes);
 app.route('/', auditRoutes);
+app.route('/', backupRoutes);
 app.route('/', dashboardRoutes);
 
 app.notFound((c) => {
@@ -176,6 +179,14 @@ export default {
         logJson('info', 'Scheduled expired-session cleanup complete', {
           deleted: Number(res.meta.changes ?? 0),
         });
+
+        if (torontoHourNow() === 0) {
+          const today = dayNow();
+          const settings = await loadBackupSettings(env.DB, env);
+          if (isBackupConfigured(settings) && !(await hasCronBackupRunToday(env.DB, today))) {
+            await runGoogleDriveBackup(env, 'cron');
+          }
+        }
       })(),
     );
   },

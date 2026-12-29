@@ -16,7 +16,8 @@ type IconName =
   | 'reports'
   | 'commission'
   | 'users'
-  | 'audit';
+  | 'audit'
+  | 'backups';
 
 interface NavLinkItem {
   href: string;
@@ -63,6 +64,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { href: '/contracts', label: 'Contracts', icon: 'contracts', adminOnly: true },
       { href: '/users', label: 'Users', icon: 'users', adminOnly: true },
+      { href: '/backups', label: 'Backups', icon: 'backups', adminOnly: true },
       { href: '/audit', label: 'Audit Log', icon: 'audit', adminOnly: true },
     ],
   },
@@ -84,6 +86,7 @@ export function NavIcon({ name, className = 'h-4 w-4 shrink-0' }: { name: IconNa
     commission: 'M19 5 5 19M7 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM17 21a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z',
     users: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10ZM9 12l2 2 4-4',
     audit: 'M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v0a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2ZM9 12h6M9 16h4',
+    backups: 'M20 17.58A5 5 0 0 0 18 8h-1.26A8 8 0 1 0 4 16.25M8 16l4-4 4 4M12 12v9',
   };
   return (
     <svg

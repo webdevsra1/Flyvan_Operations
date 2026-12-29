@@ -61,6 +61,15 @@ export function dayNow(): string {
   }).format(new Date());
 }
 
+export function torontoHourNow(now = new Date()): number {
+  const hourStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: TORONTO_TZ,
+    hour: '2-digit',
+    hourCycle: 'h23',
+  }).format(now);
+  return Number(hourStr);
+}
+
 export function effectiveDateToronto(): string {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: TORONTO_TZ,

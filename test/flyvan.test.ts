@@ -2,6 +2,7 @@ import { SELF, env } from 'cloudflare:test';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { dayNow, effectiveDateToronto, offsetDay, weekStart, weekdayIndex } from '../src/lib/constants';
+import { runGoogleDriveBackup, saveAppSetting } from '../src/services/backup';
 import { extractFirstPageLayoutText } from '../src/services/pdf';
 
 declare const __TEST_DRIVER_PDF_B64__: string;
@@ -170,6 +171,7 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     expect((await sup.request('/users')).status).toBe(403);
     expect((await sup.request('/contracts')).status).toBe(403);
     expect((await sup.request('/invoices')).status).toBe(403);
+    expect((await sup.request('/backups')).status).toBe(403);
     expect((await sup.request('/audit')).status).toBe(403);
 
     // 4. Admin uploads the real 2027 contract PDF templates
@@ -1403,6 +1405,225 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     const auditHtml = await (await admin.request('/audit')).text();
     expect(auditHtml).toContain('sin_revealed');
     expect(auditHtml).toContain('invoice_marked_ready');
+
+    // Backups page: unauthenticated/deactivated user redirects (302); admin saves settings without leaking secrets back to HTML
+    expect((await sup.request('/backups')).status).toBe(302);
+    const saveBackupSettings = await admin.request('/backups/settings', {
+      method: 'POST',
+      form: {
+        client_id: 'test-client-id.apps.googleusercontent.com',
+        client_secret: 'super-secret-client-secret',
+        folder_name: 'Flyvan_Backups',
+        root_folder_id: '',
+        alert_email: 'connect@flyvanexpress.com',
+      },
+    });
+    expect(saveBackupSettings.status).toBe(302);
+    await saveAppSetting(env.DB, 'gdrive_refresh_token', 'mock-refresh-token', env.DATA_KEY);
+    await saveAppSetting(env.DB, 'gdrive_connected_email', 'connect@flyvanexpress.com', env.DATA_KEY);
+
+    const backupsPageHtml = await (await admin.request('/backups')).text();
+    expect(backupsPageHtml).toContain('Connected (connect@flyvanexpress.com)');
+    expect(backupsPageHtml).not.toContain('super-secret-client-secret');
+    expect(backupsPageHtml).not.toContain('mock-refresh-token');
+
+    // In-memory Google Drive v3 API mock
+    interface MockDriveEntry {
+      id: string;
+      name: string;
+      mimeType: string;
+      parentId: string;
+      trashed: boolean;
+      bytes: Uint8Array;
+    }
+    const driveEntries = new Map<string, MockDriveEntry>();
+    let driveSeq = 1;
+
+    const parseMultipartBody = (buf: Uint8Array, contentType: string): { meta: { name?: string; parents?: string[] }; data: Uint8Array } => {
+      const m = contentType.match(/boundary=([^\s;]+)/);
+      const boundary = m![1];
+      const raw = Buffer.from(buf);
+      const delim = Buffer.from(`--${boundary}`);
+      const p1Start = raw.indexOf(delim) + delim.length + 2;
+      const p1HdrEnd = raw.indexOf(Buffer.from('\r\n\r\n'), p1Start);
+      const p2Delim = raw.indexOf(delim, p1HdrEnd);
+      const meta = JSON.parse(raw.subarray(p1HdrEnd + 4, p2Delim - 2).toString('utf8'));
+      const p2HdrEnd = raw.indexOf(Buffer.from('\r\n\r\n'), p2Delim);
+      const p3Delim = raw.indexOf(delim, p2HdrEnd);
+      const data = new Uint8Array(raw.subarray(p2HdrEnd + 4, p3Delim - 2));
+      return { meta, data };
+    };
+
+    const mockDriveFetch: typeof fetch = async (input, init) => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const u = new URL(urlStr);
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (u.hostname === 'oauth2.googleapis.com' && u.pathname === '/token') {
+        return new Response(JSON.stringify({ access_token: 'mock-access-token' }), { status: 200 });
+      }
+
+      if (u.hostname === 'www.googleapis.com' && u.pathname === '/drive/v3/files' && method === 'GET') {
+        const q = u.searchParams.get('q') ?? '';
+        const nameMatch = q.match(/name = '([^']*)'/);
+        const parentMatch = q.match(/'([^']*)' in parents/);
+        const folderOnly = q.includes("mimeType = 'application/vnd.google-apps.folder'");
+        const results = [...driveEntries.values()].filter((e) => {
+          if (e.trashed) return false;
+          if (nameMatch && e.name !== nameMatch[1]) return false;
+          if (parentMatch && e.parentId !== parentMatch[1]) return false;
+          if (folderOnly && e.mimeType !== 'application/vnd.google-apps.folder') return false;
+          return true;
+        });
+        return new Response(
+          JSON.stringify({ files: results.map((r) => ({ id: r.id, name: r.name, mimeType: r.mimeType })) }),
+          { status: 200 },
+        );
+      }
+
+      if (u.hostname === 'www.googleapis.com' && u.pathname.startsWith('/drive/v3/files/') && method === 'GET') {
+        const id = decodeURIComponent(u.pathname.split('/').pop()!);
+        const e = driveEntries.get(id);
+        if (!e) return new Response('Not found', { status: 404 });
+        return new Response(JSON.stringify({ id: e.id, name: e.name, mimeType: e.mimeType, trashed: e.trashed }), { status: 200 });
+      }
+
+      if (u.hostname === 'www.googleapis.com' && u.pathname === '/drive/v3/files' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { name: string; mimeType: string; parents?: string[] };
+        const id = `gd-${driveSeq++}`;
+        driveEntries.set(id, {
+          id,
+          name: body.name,
+          mimeType: body.mimeType,
+          parentId: body.parents?.[0] ?? 'root',
+          trashed: false,
+          bytes: new Uint8Array(),
+        });
+        return new Response(JSON.stringify({ id }), { status: 200 });
+      }
+
+      if (u.hostname === 'www.googleapis.com' && u.pathname.startsWith('/drive/v3/files/') && method === 'PATCH') {
+        const id = decodeURIComponent(u.pathname.split('/').pop()!);
+        const e = driveEntries.get(id);
+        if (!e) return new Response('Not found', { status: 404 });
+        const body = JSON.parse(String(init?.body ?? '{}')) as { trashed?: boolean };
+        if (body.trashed !== undefined) e.trashed = body.trashed;
+        return new Response(JSON.stringify({ id: e.id }), { status: 200 });
+      }
+
+      if (u.hostname === 'www.googleapis.com' && u.pathname.startsWith('/upload/drive/v3/files')) {
+        const headers = new Headers(init?.headers);
+        const ct = headers.get('content-type') ?? '';
+        const rawBytes = init?.body instanceof Uint8Array ? init.body : new Uint8Array();
+        const { meta, data } = parseMultipartBody(rawBytes, ct);
+        if (method === 'PATCH') {
+          const id = decodeURIComponent(u.pathname.split('/').pop()!);
+          const e = driveEntries.get(id);
+          if (!e) return new Response('Not found', { status: 404 });
+          if (meta.name) e.name = meta.name;
+          e.bytes = data;
+          return new Response(JSON.stringify({ id: e.id }), { status: 200 });
+        }
+        const id = `gd-${driveSeq++}`;
+        driveEntries.set(id, {
+          id,
+          name: meta.name ?? 'file',
+          mimeType: 'application/octet-stream',
+          parentId: meta.parents?.[0] ?? 'root',
+          trashed: false,
+          bytes: data,
+        });
+        return new Response(JSON.stringify({ id }), { status: 200 });
+      }
+
+      return new Response('Unhandled mock URL', { status: 500 });
+    };
+
+    const backup1 = await runGoogleDriveBackup(env, 'manual', {
+      fetchFn: mockDriveFetch,
+      todayOverride: '2026-12-29',
+      maxUploads: 200,
+    });
+    expect(backup1.status).toBe('success');
+    expect(backup1.filesUploaded).toBeGreaterThan(10);
+
+    const pathOf = (entry: MockDriveEntry): string => {
+      const parts = [entry.name];
+      let cur = entry.parentId;
+      while (cur && cur !== 'root') {
+        const p = driveEntries.get(cur);
+        if (!p) break;
+        parts.unshift(p.name);
+        cur = p.parentId;
+      }
+      return parts.join('/');
+    };
+
+    const allPaths = [...driveEntries.values()].filter((e) => !e.trashed).map(pathOf);
+    expect(allPaths).toContain('Flyvan_Backups/Database_Snapshots/flyvan_db_2026-12-29.json');
+    expect(allPaths).toContain('Flyvan_Backups/Operations_Reports/2026-12-29/drivers_roster.csv');
+    expect(allPaths).toContain('Flyvan_Backups/Drivers/Alex Sample (T1001)/Profile.csv');
+    expect(allPaths).toContain('Flyvan_Backups/Drivers/Alex Sample (T1001)/Licence/licence_front.png');
+    expect(allPaths.some((p) => p.startsWith('Flyvan_Backups/Drivers/Alex Sample (T1001)/Contracts/'))).toBe(true);
+    expect(allPaths.some((p) => /^Flyvan_Backups\/Drivers\/Alex Sample \(T1001\)\/Invoices\/Week \d{2} - /.test(p))).toBe(true);
+    expect(allPaths.some((p) => p.startsWith('Flyvan_Backups/Fleet/') && p.endsWith('/Van_Details.csv'))).toBe(true);
+
+    // SIN must be masked inside readable Profile.csv & drivers_roster.csv
+    const alexProfile = [...driveEntries.values()].find((e) => pathOf(e) === 'Flyvan_Backups/Drivers/Alex Sample (T1001)/Profile.csv')!;
+    const alexProfileText = Buffer.from(alexProfile.bytes).toString('utf8');
+    expect(alexProfileText).toContain('***-***-***');
+    expect(alexProfileText).not.toContain('123456789');
+
+    // Second run with no changes must skip all files incrementally
+    const backup2 = await runGoogleDriveBackup(env, 'manual', {
+      fetchFn: mockDriveFetch,
+      todayOverride: '2026-12-29',
+      maxUploads: 200,
+    });
+    expect(backup2.status).toBe('success');
+    expect(backup2.filesUploaded).toBe(0);
+    expect(backup2.filesSkipped).toBe(backup1.filesUploaded);
+
+    // Retention test: older than 30 days non-1st (2026-11-15) gets pruned, 1st-of-month (2026-11-01) is kept
+    const opsFolder = [...driveEntries.values()].find((e) => pathOf(e) === 'Flyvan_Backups/Operations_Reports')!;
+    const dbFolder = [...driveEntries.values()].find((e) => pathOf(e) === 'Flyvan_Backups/Database_Snapshots')!;
+    driveEntries.set('old-ops-15', {
+      id: 'old-ops-15',
+      name: '2026-11-15',
+      mimeType: 'application/vnd.google-apps.folder',
+      parentId: opsFolder.id,
+      trashed: false,
+      bytes: new Uint8Array(),
+    });
+    driveEntries.set('old-ops-01', {
+      id: 'old-ops-01',
+      name: '2026-11-01',
+      mimeType: 'application/vnd.google-apps.folder',
+      parentId: opsFolder.id,
+      trashed: false,
+      bytes: new Uint8Array(),
+    });
+    driveEntries.set('old-db-15', {
+      id: 'old-db-15',
+      name: 'flyvan_db_2026-11-15.json',
+      mimeType: 'application/json',
+      parentId: dbFolder.id,
+      trashed: false,
+      bytes: new Uint8Array(),
+    });
+
+    const backup3 = await runGoogleDriveBackup(env, 'cron', {
+      fetchFn: mockDriveFetch,
+      todayOverride: '2026-12-29',
+      maxUploads: 200,
+    });
+    expect(backup3.prunedCount).toBe(2);
+    expect(driveEntries.get('old-ops-15')?.trashed).toBe(true);
+    expect(driveEntries.get('old-db-15')?.trashed).toBe(true);
+    expect(driveEntries.get('old-ops-01')?.trashed).toBe(false);
+
+    const backupsPageAfter = await (await admin.request('/backups')).text();
+    expect(backupsPageAfter).toContain('Success');
 
     // Sanity check AI binding exists in environment
     expect(env.AI).toBeDefined();
