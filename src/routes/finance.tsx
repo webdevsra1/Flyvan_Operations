@@ -1935,7 +1935,7 @@ financeRoutes.get('/reports/pdf', async (c) => {
   return new Response(new Uint8Array(pdfBytes), {
     headers: {
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="${filename}"`,
+      'Content-Disposition': `inline; filename="${filename}"`,
       'Cache-Control': 'no-store',
     },
   });
@@ -1996,10 +1996,14 @@ financeRoutes.get('/reports', async (c) => {
         title="Choose Report Period"
         className="no-print"
         actions={
-          <div class="flex flex-wrap gap-2">
-            <SecondaryButton label="Download PDF" href={pdfHref} />
-            <SecondaryButton label="Print / Save PDF" dataPrint />
-          </div>
+          <a
+            href={pdfHref}
+            target="_blank"
+            rel="noopener"
+            class="inline-flex h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 cursor-pointer"
+          >
+            Print/Save
+          </a>
         }
       >
         <div class={`grid gap-3 sm:grid-cols-2 ${user.isAdmin ? 'lg:grid-cols-4' : ''}`}>
