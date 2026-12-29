@@ -1108,11 +1108,18 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     const invoicesFilterHtml = await (await admin.request(`/invoices?week=${weekMon}`)).text();
     expect(invoicesFilterHtml).toContain('data-filter-search="invoices"');
 
-    // Reports tag cross-station driver allocations
+    // Reports tag cross-station driver allocations & provide direct branded PDF download
     const reportHtml = await (await admin.request(`/reports?view=daily&day=${tue}`)).text();
     expect(reportHtml).toContain('from Ottawa');
+    expect(reportHtml).toContain(`/reports/pdf?view=daily&amp;day=${tue}`);
 
-    // Supervisor can view station-scoped Daily & Weekly reports only (no Monthly, Yearly, or Invoice summary)
+    const adminPdfRes = await admin.request(`/reports/pdf?view=weekly&week=${weekMon}`);
+    expect(adminPdfRes.status).toBe(200);
+    expect(adminPdfRes.headers.get('content-type')).toContain('application/pdf');
+    const adminPdfDoc = await PDFDocument.load(new Uint8Array(await adminPdfRes.arrayBuffer()));
+    expect(adminPdfDoc.getPageCount()).toBeGreaterThanOrEqual(1);
+
+    // Supervisor can view & download station-scoped Daily & Weekly reports only (no Monthly, Yearly, or Invoice summary)
     const supDashHtml = await (await sup.request('/')).text();
     expect(supDashHtml).toContain('/reports');
     const supDailyRes = await sup.request(`/reports?view=daily&day=${tue}`);
@@ -1126,8 +1133,11 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     const supWeeklyHtml = await supWeeklyRes.text();
     expect(supWeeklyHtml).not.toContain('Invoice &amp; Accounts Summary');
     expect(supWeeklyHtml).not.toContain('value="monthly"');
+    expect((await sup.request(`/reports/pdf?view=weekly&week=${weekMon}`)).status).toBe(200);
     expect((await sup.request('/reports?view=monthly')).status).toBe(403);
     expect((await sup.request('/reports?view=yearly')).status).toBe(403);
+    expect((await sup.request('/reports/pdf?view=monthly')).status).toBe(403);
+    expect((await sup.request('/reports/pdf?view=yearly')).status).toBe(403);
 
     // Uploading an unused draft contract allows deleting it cleanly; uploading a same-title replacement auto-archives the old one
     const tempDraftPdf = await PDFDocument.create();

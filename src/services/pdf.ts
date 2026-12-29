@@ -943,3 +943,383 @@ export async function generateFlyvanInvoicePdf(row: InvoiceRow, billToAddress = 
 
   return saveCompatPdf(pdfDoc);
 }
+
+export interface ReportPdfColumn {
+  header: string;
+  width: number;
+  align?: 'left' | 'right';
+}
+
+export interface ReportPdfTableSection {
+  title: string;
+  subtitle?: string;
+  emptyText?: string;
+  footerNote?: string;
+  columns: ReportPdfColumn[];
+  rows: string[][];
+}
+
+export interface OperationsReportPdfInput {
+  title: string;
+  periodLabel: string;
+  stationScope: string;
+  generatedLabel: string;
+  kpis: Array<{ label: string; value: string }>;
+  sections: ReportPdfTableSection[];
+}
+
+export async function generateFlyvanOperationsReportPdf(input: OperationsReportPdfInput): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  const regular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+
+  let logoImg: Awaited<ReturnType<typeof pdfDoc.embedPng>> | null = null;
+  try {
+    logoImg = await pdfDoc.embedPng(Buffer.from(FLYVAN_MARK_PNG_BASE64, 'base64'));
+  } catch {
+    logoImg = null;
+  }
+
+  const pageW = 612;
+  const pageH = 792;
+  const marginX = 36;
+  const contentW = pageW - marginX * 2; // 540 pt
+  const bottomLimit = 46;
+
+  const brandPurple = rgb(0.318, 0.043, 0.722); // #510BB8
+  const brandTint = rgb(0.953, 0.933, 0.996);
+  const slate900 = rgb(0.08, 0.09, 0.14);
+  const slate600 = rgb(0.34, 0.37, 0.44);
+  const borderGray = rgb(0.84, 0.86, 0.9);
+  const rowAlt = rgb(0.975, 0.978, 0.988);
+  const headerBg = rgb(0.945, 0.948, 0.968);
+
+  const wrapWords = (raw: string, font: typeof regular, size: number, maxW: number): string[] => {
+    const clean = winAnsiSafe(raw).replace(/\s+/g, ' ').trim();
+    if (!clean) return ['—'];
+    const words = clean.split(' ');
+    const lines: string[] = [];
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (font.widthOfTextAtSize(candidate, size) <= maxW) {
+        current = candidate;
+      } else {
+        if (current) {
+          lines.push(current);
+          current = '';
+        }
+        if (font.widthOfTextAtSize(word, size) <= maxW) {
+          current = word;
+        } else {
+          // Only break a single unspaced token if wider than the entire cell
+          let chunk = '';
+          for (const ch of word) {
+            if (font.widthOfTextAtSize(chunk + ch, size) > maxW && chunk) {
+              lines.push(chunk);
+              chunk = ch;
+            } else {
+              chunk += ch;
+            }
+          }
+          current = chunk;
+        }
+      }
+    }
+    if (current) lines.push(current);
+    return lines.length ? lines : ['—'];
+  };
+
+  let page = pdfDoc.addPage([pageW, pageH]);
+  let cursorY = pageH - 36;
+
+  // Branded top header on Page 1
+  page.drawRectangle({ x: 0, y: pageH - 6, width: pageW, height: 6, color: brandPurple });
+
+  let titleStartX = marginX;
+  if (logoImg) {
+    const logoH = 30;
+    const logoW = (logoImg.width / logoImg.height) * logoH;
+    page.drawImage(logoImg, {
+      x: marginX,
+      y: cursorY - logoH + 6,
+      width: logoW,
+      height: logoH,
+    });
+    titleStartX = marginX + logoW + 10;
+  }
+
+  page.drawText('FLYVAN EXPRESS', {
+    x: titleStartX,
+    y: cursorY - 2,
+    size: 8.5,
+    font: bold,
+    color: brandPurple,
+  });
+  page.drawText(winAnsiSafe(input.title), {
+    x: titleStartX,
+    y: cursorY - 18,
+    size: 14.5,
+    font: bold,
+    color: slate900,
+  });
+
+  const rightMeta1 = winAnsiSafe(input.stationScope);
+  const rightMeta2 = winAnsiSafe(`Generated ${input.generatedLabel}`);
+  page.drawText(rightMeta1, {
+    x: pageW - marginX - bold.widthOfTextAtSize(rightMeta1, 9),
+    y: cursorY - 2,
+    size: 9,
+    font: bold,
+    color: slate900,
+  });
+  page.drawText(rightMeta2, {
+    x: pageW - marginX - regular.widthOfTextAtSize(rightMeta2, 7.5),
+    y: cursorY - 15,
+    size: 7.5,
+    font: regular,
+    color: slate600,
+  });
+
+  cursorY -= 32;
+  page.drawLine({
+    start: { x: marginX, y: cursorY },
+    end: { x: pageW - marginX, y: cursorY },
+    thickness: 0.8,
+    color: borderGray,
+  });
+  cursorY -= 12;
+
+  // KPI strip
+  if (input.kpis.length > 0) {
+    const gap = 8;
+    const boxW = (contentW - gap * (input.kpis.length - 1)) / input.kpis.length;
+    const boxH = 34;
+    for (let i = 0; i < input.kpis.length; i++) {
+      const kpi = input.kpis[i];
+      const bx = marginX + i * (boxW + gap);
+      const by = cursorY - boxH;
+      page.drawRectangle({
+        x: bx,
+        y: by,
+        width: boxW,
+        height: boxH,
+        color: brandTint,
+        borderColor: borderGray,
+        borderWidth: 0.6,
+      });
+      page.drawText(winAnsiSafe(kpi.label.toUpperCase()), {
+        x: bx + 8,
+        y: by + boxH - 11,
+        size: 6.5,
+        font: bold,
+        color: slate600,
+      });
+      page.drawText(winAnsiSafe(kpi.value), {
+        x: bx + 8,
+        y: by + 7,
+        size: 12,
+        font: bold,
+        color: slate900,
+      });
+    }
+    cursorY -= boxH + 14;
+  }
+
+  const startNewPage = () => {
+    page = pdfDoc.addPage([pageW, pageH]);
+    page.drawRectangle({ x: 0, y: pageH - 4, width: pageW, height: 4, color: brandPurple });
+    const headerRight = winAnsiSafe(`${input.title} · ${input.stationScope}`);
+    page.drawText('FLYVAN EXPRESS', {
+      x: marginX,
+      y: pageH - 22,
+      size: 7.5,
+      font: bold,
+      color: brandPurple,
+    });
+    page.drawText(headerRight, {
+      x: pageW - marginX - regular.widthOfTextAtSize(headerRight, 7.5),
+      y: pageH - 22,
+      size: 7.5,
+      font: regular,
+      color: slate600,
+    });
+    page.drawLine({
+      start: { x: marginX, y: pageH - 28 },
+      end: { x: pageW - marginX, y: pageH - 28 },
+      thickness: 0.5,
+      color: borderGray,
+    });
+    cursorY = pageH - 44;
+  };
+
+  const drawSectionHeading = (title: string, subtitle?: string) => {
+    const needed = subtitle ? 30 : 20;
+    if (cursorY - needed < bottomLimit + 34) {
+      startNewPage();
+    }
+    page.drawText(winAnsiSafe(title), {
+      x: marginX,
+      y: cursorY,
+      size: 10.5,
+      font: bold,
+      color: slate900,
+    });
+    cursorY -= 11;
+    if (subtitle) {
+      page.drawText(winAnsiSafe(subtitle), {
+        x: marginX,
+        y: cursorY,
+        size: 7.5,
+        font: regular,
+        color: slate600,
+      });
+      cursorY -= 10;
+    }
+    cursorY -= 2;
+  };
+
+  const drawTableHeader = (columns: ReportPdfColumn[], headerLines: string[][], headerH: number) => {
+    const topY = cursorY;
+    page.drawRectangle({
+      x: marginX,
+      y: topY - headerH,
+      width: contentW,
+      height: headerH,
+      color: headerBg,
+      borderColor: borderGray,
+      borderWidth: 0.6,
+    });
+    let colX = marginX;
+    for (let c = 0; c < columns.length; c++) {
+      const col = columns[c];
+      const lines = headerLines[c];
+      for (let li = 0; li < lines.length; li++) {
+        const line = lines[li];
+        const tw = bold.widthOfTextAtSize(line, 6.8);
+        const tx = col.align === 'right' ? colX + col.width - 4 - tw : colX + 4;
+        const ty = topY - 9.5 - li * 8.5;
+        page.drawText(line, { x: tx, y: ty, size: 6.8, font: bold, color: slate600 });
+      }
+      colX += col.width;
+    }
+    cursorY -= headerH;
+  };
+
+  for (const section of input.sections) {
+    drawSectionHeading(section.title, section.subtitle);
+
+    if (section.rows.length === 0) {
+      if (cursorY - 18 < bottomLimit) startNewPage();
+      page.drawText(winAnsiSafe(section.emptyText || 'No records for this period.'), {
+        x: marginX,
+        y: cursorY,
+        size: 8,
+        font: regular,
+        color: slate600,
+      });
+      cursorY -= 18;
+      continue;
+    }
+
+    const headerLines = section.columns.map((col) =>
+      wrapWords(col.header.toUpperCase(), bold, 6.8, Math.max(12, col.width - 8)),
+    );
+    const maxHeaderLines = Math.max(1, ...headerLines.map((l) => l.length));
+    const headerH = maxHeaderLines * 8.5 + 6;
+
+    if (cursorY - headerH - 18 < bottomLimit) {
+      startNewPage();
+    }
+    drawTableHeader(section.columns, headerLines, headerH);
+
+    for (let rIdx = 0; rIdx < section.rows.length; rIdx++) {
+      const row = section.rows[rIdx];
+      const cellLines = section.columns.map((col, cIdx) =>
+        wrapWords(row[cIdx] ?? '—', regular, 7.5, Math.max(12, col.width - 8)),
+      );
+      const maxLines = Math.max(1, ...cellLines.map((l) => l.length));
+      const rowH = maxLines * 9.5 + 6;
+
+      if (cursorY - rowH < bottomLimit) {
+        startNewPage();
+        drawSectionHeading(`${section.title} (continued)`);
+        drawTableHeader(section.columns, headerLines, headerH);
+      }
+
+      const topY = cursorY;
+      page.drawRectangle({
+        x: marginX,
+        y: topY - rowH,
+        width: contentW,
+        height: rowH,
+        color: rIdx % 2 === 1 ? rowAlt : rgb(1, 1, 1),
+        borderColor: borderGray,
+        borderWidth: 0.4,
+      });
+
+      let colX = marginX;
+      for (let c = 0; c < section.columns.length; c++) {
+        const col = section.columns[c];
+        const lines = cellLines[c];
+        for (let li = 0; li < lines.length; li++) {
+          const line = lines[li];
+          const tw = regular.widthOfTextAtSize(line, 7.5);
+          const tx = col.align === 'right' ? colX + col.width - 4 - tw : colX + 4;
+          const ty = topY - 10 - li * 9.5;
+          page.drawText(line, { x: tx, y: ty, size: 7.5, font: regular, color: slate900 });
+        }
+        colX += col.width;
+      }
+      cursorY -= rowH;
+    }
+
+    if (section.footerNote) {
+      const noteLines = wrapWords(section.footerNote, regular, 7.6, contentW);
+      const needed = noteLines.length * 10 + 6;
+      if (cursorY - needed < bottomLimit) startNewPage();
+      cursorY -= 10;
+      for (let i = 0; i < noteLines.length; i++) {
+        page.drawText(noteLines[i], {
+          x: marginX,
+          y: cursorY - i * 10,
+          size: 7.6,
+          font: regular,
+          color: slate600,
+        });
+      }
+      cursorY -= noteLines.length * 10 - 4;
+    }
+
+    cursorY -= 14;
+  }
+
+  const allPages = pdfDoc.getPages();
+  const totalPages = allPages.length;
+  for (let i = 0; i < totalPages; i++) {
+    const p = allPages[i];
+    p.drawLine({
+      start: { x: marginX, y: 34 },
+      end: { x: pageW - marginX, y: 34 },
+      thickness: 0.5,
+      color: borderGray,
+    });
+    p.drawText('Flyvan Express Operations · Internal Report', {
+      x: marginX,
+      y: 22,
+      size: 7.5,
+      font: regular,
+      color: slate600,
+    });
+    const pageLabel = `Page ${i + 1} of ${totalPages}`;
+    p.drawText(pageLabel, {
+      x: pageW - marginX - regular.widthOfTextAtSize(pageLabel, 7.5),
+      y: 22,
+      size: 7.5,
+      font: regular,
+      color: slate600,
+    });
+  }
+
+  return saveCompatPdf(pdfDoc);
+}

@@ -14,6 +14,7 @@ import {
   parseCents,
   parsePercentBps,
   routeDisplayNumber,
+  shortDayLabel,
   validDay,
   weekStart,
   weekdayIndex,
@@ -22,7 +23,7 @@ import {
 } from '../lib/constants';
 import { sealToR2, sha256Hex, unsealFromR2 } from '../lib/crypto';
 import { csvEscapeCell, readValidatedPdf } from '../lib/validation';
-import { getClientIp, type AppVariables } from '../services/auth';
+import { getClientIp, type AppVariables, type AuthUser } from '../services/auth';
 import { recordAudit } from '../services/audit';
 import { sendInvoicePdfEmail } from '../services/email';
 import {
@@ -35,7 +36,12 @@ import {
   loanedVanDatesForDriverWeek,
   type InvoiceRow,
 } from '../services/invoices';
-import { generateFlyvanInvoicePdf, parseIntelcomInvoicePdf } from '../services/pdf';
+import {
+  generateFlyvanInvoicePdf,
+  generateFlyvanOperationsReportPdf,
+  parseIntelcomInvoicePdf,
+  type ReportPdfTableSection,
+} from '../services/pdf';
 import { Layout } from '../views/layout';
 import { Alert, Badge, Card, DataTable, Field, PrimaryButton, SecondaryButton, StatCard } from '../views/ui';
 
@@ -1463,25 +1469,24 @@ financeRoutes.get('/payments', async (c) => {
   );
 });
 
-financeRoutes.get('/reports', async (c) => {
-  const user = c.get('user');
-  if (!user) return c.redirect('/login');
-
+async function loadOperationsReportData(
+  db: D1Database,
+  user: AuthUser,
+  params: { viewParam?: string; dayParam?: string; weekParam?: string; monthParam?: string; yearParam?: string },
+) {
   const today = dayNow();
-  const viewParam = c.req.query('view') ?? 'daily';
-  const view = ['daily', 'weekly', 'monthly', 'yearly'].includes(viewParam) ? viewParam : 'daily';
-  if (!user.isAdmin && (view === 'monthly' || view === 'yearly')) {
-    return c.text('Monthly and yearly reports require Admin access.', 403);
-  }
+  const view = ['daily', 'weekly', 'monthly', 'yearly'].includes(params.viewParam ?? '')
+    ? (params.viewParam as 'daily' | 'weekly' | 'monthly' | 'yearly')
+    : 'daily';
   const reportStations = user.isAdmin ? [...STATIONS] : [user.station!];
 
-  const day = validDay(c.req.query('day')) ? c.req.query('day')! : today;
-  const start = weekStart(validDay(c.req.query('week')) ? c.req.query('week')! : day);
+  const day = validDay(params.dayParam) ? params.dayParam! : today;
+  const start = weekStart(validDay(params.weekParam) ? params.weekParam! : day);
   const end = offsetDay(start, 6);
-  const monthParam = c.req.query('month') ?? '';
-  const month = /^\d{4}-(?:0[1-9]|1[0-2])$/.test(monthParam) ? monthParam : day.slice(0, 7);
-  const yearParam = c.req.query('year') ?? '';
-  const year = /^20\d{2}$/.test(yearParam) ? yearParam : day.slice(0, 4);
+  const monthRaw = params.monthParam ?? '';
+  const month = /^\d{4}-(?:0[1-9]|1[0-2])$/.test(monthRaw) ? monthRaw : day.slice(0, 7);
+  const yearRaw = params.yearParam ?? '';
+  const year = /^20\d{2}$/.test(yearRaw) ? yearRaw : day.slice(0, 4);
 
   const from = view === 'daily' ? day : view === 'weekly' ? start : view === 'monthly' ? `${month}-01` : `${year}-01-01`;
   const to =
@@ -1501,45 +1506,49 @@ financeRoutes.get('/reports', async (c) => {
   const reviewsBind = user.isAdmin ? [from, to] : [from, to, user.station!];
 
   const [routesRes, eventsRes, reviewsRes, invoicesRes] = await Promise.all([
-    c.env.DB.prepare(
-      `SELECT r.day, r.station, r.route, r.driver_id, r.parcels, d.name AS driver_name, d.driver_code,
-              d.station AS home_station,
-              f.name AS van_name, f.ownership, dv.van_name AS own_van_name, rp.wave, rp.duration
-       FROM routes r
-       JOIN drivers d ON d.id = r.driver_id
-       LEFT JOIN fleet f ON f.id = r.van_id
-       LEFT JOIN driver_vehicles dv ON dv.driver_id = r.driver_id AND dv.stage = 'approved' AND dv.choice = 'own'
-       LEFT JOIN route_plans rp ON rp.day = r.day AND rp.station = r.station AND rp.route = r.route
-       WHERE r.day BETWEEN ? AND ?${stationWhereRoutes}
-       ORDER BY r.day, r.station, r.route`,
-    )
+    db
+      .prepare(
+        `SELECT r.day, r.station, r.route, r.driver_id, r.parcels, d.name AS driver_name, d.driver_code,
+                d.station AS home_station,
+                f.name AS van_name, f.ownership, dv.van_name AS own_van_name, rp.wave, rp.duration
+         FROM routes r
+         JOIN drivers d ON d.id = r.driver_id
+         LEFT JOIN fleet f ON f.id = r.van_id
+         LEFT JOIN driver_vehicles dv ON dv.driver_id = r.driver_id AND dv.stage = 'approved' AND dv.choice = 'own'
+         LEFT JOIN route_plans rp ON rp.day = r.day AND rp.station = r.station AND rp.route = r.route
+         WHERE r.day BETWEEN ? AND ?${stationWhereRoutes}
+         ORDER BY r.day, r.station, r.route`,
+      )
       .bind(...routesBind)
       .all(),
-    c.env.DB.prepare(
-      `SELECT e.*, src.name AS source_name, src.driver_code AS source_code, src.station AS source_home_station,
-              rec.name AS recipient_name, rec.driver_code AS recipient_code, rec.station AS recipient_home_station,
-              f.name AS recipient_van_name, dv.van_name AS recipient_own_van_name
-       FROM route_events e
-       JOIN drivers src ON src.id = e.source_driver_id
-       LEFT JOIN drivers rec ON rec.id = e.recipient_id
-       LEFT JOIN fleet f ON f.id = e.recipient_van_id
-       LEFT JOIN driver_vehicles dv ON dv.driver_id = e.recipient_id AND dv.stage = 'approved' AND dv.choice = 'own'
-       WHERE e.day BETWEEN ? AND ?${stationWhereEvents}
-       ORDER BY e.day, e.station, e.occurred_at, e.id`,
-    )
+    db
+      .prepare(
+        `SELECT e.*, src.name AS source_name, src.driver_code AS source_code, src.station AS source_home_station,
+                rec.name AS recipient_name, rec.driver_code AS recipient_code, rec.station AS recipient_home_station,
+                f.name AS recipient_van_name, dv.van_name AS recipient_own_van_name
+         FROM route_events e
+         JOIN drivers src ON src.id = e.source_driver_id
+         LEFT JOIN drivers rec ON rec.id = e.recipient_id
+         LEFT JOIN fleet f ON f.id = e.recipient_van_id
+         LEFT JOIN driver_vehicles dv ON dv.driver_id = e.recipient_id AND dv.stage = 'approved' AND dv.choice = 'own'
+         WHERE e.day BETWEEN ? AND ?${stationWhereEvents}
+         ORDER BY e.day, e.station, e.occurred_at, e.id`,
+      )
       .bind(...eventsBind)
       .all(),
-    c.env.DB.prepare(`SELECT * FROM dispatch_reviews WHERE day BETWEEN ? AND ?${stationWhereReviews}`)
+    db
+      .prepare(`SELECT * FROM dispatch_reviews WHERE day BETWEEN ? AND ?${stationWhereReviews}`)
       .bind(...reviewsBind)
       .all(),
     user.isAdmin && view !== 'daily'
-      ? c.env.DB.prepare(
-          `SELECT ic.*, d.name, d.driver_code, d.address
-           FROM invoice_checks ic
-           JOIN drivers d ON d.id = ic.driver_id
-           WHERE ic.week_start BETWEEN ? AND ?
-           ORDER BY ic.week_start, ic.station, d.name`,
-        )
+      ? db
+          .prepare(
+            `SELECT ic.*, d.name, d.driver_code, d.address
+             FROM invoice_checks ic
+             JOIN drivers d ON d.id = ic.driver_id
+             WHERE ic.week_start BETWEEN ? AND ?
+             ORDER BY ic.week_start, ic.station, d.name`,
+          )
           .bind(from, to)
           .all()
       : Promise.resolve({ results: [] as InvoiceRow[] }),
@@ -1607,7 +1616,7 @@ financeRoutes.get('/reports', async (c) => {
     }
   }
 
-  const dayRows = periods.flatMap((period) =>
+  const overviewRows = periods.flatMap((period) =>
     reportStations.map((st) => {
       const stRoutes = routes.filter((r) => r.day >= period.from && r.day <= period.to && r.station === st);
       const stEvents = events.filter((e) => e.day >= period.from && e.day <= period.to && e.station === st);
@@ -1633,11 +1642,10 @@ financeRoutes.get('/reports', async (c) => {
         stEvents.filter((e) => e.kind === 'Split').length,
         stEvents.filter((e) => e.kind === 'Issue').length,
         reviewLabel,
-      ];
+      ] as [string, Station, number, number, number, number, string];
     }),
   );
 
-  // Per-driver allocation aggregation
   const byDriver = new Map<
     string,
     {
@@ -1679,26 +1687,7 @@ financeRoutes.get('/reports', async (c) => {
       ).received += e.parcels ?? 0;
     }
   }
-  const driverRows = [...byDriver.values()]
-    .sort((a, b) => a.station.localeCompare(b.station) || a.name.localeCompare(b.name))
-    .map((d) => [
-      d.station,
-      d.homeStation !== d.station ? (
-        <span class="inline-flex flex-wrap items-center gap-1.5">
-          <span>{d.name}</span>
-          <Badge text={`from ${d.homeStation}`} tone="blue" />
-        </span>
-      ) : (
-        d.name
-      ),
-      d.code || '—',
-      d.days.size,
-      d.routes,
-      d.planned,
-      d.out,
-      d.received,
-      d.planned - d.out + d.received,
-    ]);
+  const driverAggs = [...byDriver.values()].sort((a, b) => a.station.localeCompare(b.station) || a.name.localeCompare(b.name));
 
   const title =
     view === 'daily'
@@ -1709,7 +1698,290 @@ financeRoutes.get('/reports', async (c) => {
           ? `Monthly Report · ${month}`
           : `Yearly Report · ${year}`;
 
-  const invTotals = sumInvoiceMetrics(invoices);
+  const periodSlug =
+    view === 'daily' ? day : view === 'weekly' ? `${start}_to_${end}` : view === 'monthly' ? month : year;
+
+  const pdfHref =
+    view === 'daily'
+      ? `/reports/pdf?view=daily&day=${day}`
+      : view === 'weekly'
+        ? `/reports/pdf?view=weekly&week=${start}`
+        : view === 'monthly'
+          ? `/reports/pdf?view=monthly&month=${month}`
+          : `/reports/pdf?view=yearly&year=${year}`;
+
+  return {
+    view,
+    day,
+    start,
+    end,
+    month,
+    year,
+    dates,
+    routes,
+    events,
+    invoices,
+    overviewRows,
+    driverAggs,
+    title,
+    periodSlug,
+    pdfHref,
+    invTotals: sumInvoiceMetrics(invoices),
+  };
+}
+
+financeRoutes.get('/reports/pdf', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const viewParam = c.req.query('view') ?? 'daily';
+  if (!user.isAdmin && (viewParam === 'monthly' || viewParam === 'yearly')) {
+    return c.text('Monthly and yearly reports require Admin access.', 403);
+  }
+
+  const data = await loadOperationsReportData(c.env.DB, user, {
+    viewParam,
+    dayParam: c.req.query('day'),
+    weekParam: c.req.query('week'),
+    monthParam: c.req.query('month'),
+    yearParam: c.req.query('year'),
+  });
+
+  const plannedTotal = data.routes.reduce((n, r) => n + r.parcels, 0);
+  const splitCount = data.events.filter((e) => e.kind === 'Split').length;
+  const issueCount = data.events.filter((e) => e.kind === 'Issue').length;
+
+  const sections: ReportPdfTableSection[] = [
+    {
+      title: 'Operations Overview',
+      subtitle: `${data.routes.length} assigned routes · ${plannedTotal} planned parcels · ${splitCount} splits · ${issueCount} issues`,
+      columns: [
+        { header: data.dates.length ? 'Date' : 'Period', width: 108 },
+        { header: 'Station', width: 62 },
+        { header: 'Routes', width: 44, align: 'right' },
+        { header: 'Planned Parcels', width: 76, align: 'right' },
+        { header: 'Splits', width: 44, align: 'right' },
+        { header: 'Issues', width: 44, align: 'right' },
+        { header: 'Supervisor Review', width: 162 },
+      ],
+      rows: data.overviewRows.map((r) => [r[0], r[1], String(r[2]), String(r[3]), String(r[4]), String(r[5]), r[6]]),
+    },
+    {
+      title: `Driver ${data.view[0].toUpperCase()}${data.view.slice(1)} Allocation`,
+      subtitle: 'Net allocated parcels = planned parcels - handed off + received.',
+      emptyText: 'No driver activity for this period.',
+      columns: [
+        { header: 'Station', width: 52 },
+        { header: 'Driver', width: 134 },
+        { header: 'ID', width: 52 },
+        { header: 'Days', width: 34, align: 'right' },
+        { header: 'Routes', width: 44, align: 'right' },
+        { header: 'Planned', width: 52, align: 'right' },
+        { header: 'Handed Off', width: 64, align: 'right' },
+        { header: 'Received', width: 54, align: 'right' },
+        { header: 'Net', width: 54, align: 'right' },
+      ],
+      rows: data.driverAggs.map((d) => [
+        d.station,
+        d.homeStation !== d.station ? `${d.name} (from ${d.homeStation})` : d.name,
+        d.code || '—',
+        String(d.days.size),
+        String(d.routes),
+        String(d.planned),
+        String(d.out),
+        String(d.received),
+        String(d.planned - d.out + d.received),
+      ]),
+    },
+  ];
+
+  if (user.isAdmin && data.view !== 'daily') {
+    sections.push({
+      title: 'Invoice & Accounts Summary',
+      subtitle: `${data.invoices.length} invoices · Intelcom ${formatMoney(data.invTotals.intelcom)} · Commission ${formatMoney(data.invTotals.commission)} · Vehicles ${formatMoney(data.invTotals.vans)} · WSIB ${formatMoney(data.invTotals.wsib)} · Net ${formatMoney(data.invTotals.net)}`,
+      emptyText: 'No invoices entered for this period.',
+      columns: [
+        { header: 'Week', width: 54 },
+        { header: 'Stn', width: 32 },
+        { header: 'Driver', width: 80 },
+        { header: 'ID', width: 38 },
+        { header: 'Intelcom', width: 48, align: 'right' },
+        { header: 'Flyvan', width: 44, align: 'right' },
+        { header: 'Vans', width: 42, align: 'right' },
+        { header: 'Ded.', width: 38, align: 'right' },
+        { header: 'Add.', width: 38, align: 'right' },
+        { header: 'WSIB', width: 38, align: 'right' },
+        { header: 'Net Pay', width: 50, align: 'right' },
+        { header: 'Status', width: 38 },
+      ],
+      rows: data.invoices.map((r) => {
+        const m = invoiceMath(r);
+        return [
+          r.week_start,
+          r.station === 'Ottawa' ? 'OTTA' : 'PEMB',
+          r.name,
+          r.driver_code || '—',
+          formatMoney(r.intelcom_cents),
+          formatMoney(m.flyvan),
+          formatMoney(m.vans),
+          formatMoney(r.other_deductions_cents),
+          formatMoney(r.additions_cents),
+          formatMoney(m.wsib),
+          formatMoney(m.payable),
+          r.checked ? 'Ready' : 'Review',
+        ];
+      }),
+    });
+  }
+
+  if (data.dates.length > 0) {
+    const activeDates = data.dates.filter((d) => data.routes.some((r) => r.day === d));
+    const quietDates = data.dates.filter((d) => !data.routes.some((r) => r.day === d));
+    const routeCols = [
+      { header: 'Station', width: 48 },
+      { header: 'Route', width: 38 },
+      { header: 'Original Driver', width: 104 },
+      { header: 'ID', width: 48 },
+      { header: 'Van', width: 68 },
+      { header: 'Planned', width: 46, align: 'right' as const },
+      { header: 'Handed Off', width: 56, align: 'right' as const },
+      { header: 'Left', width: 44, align: 'right' as const },
+      { header: 'Wave', width: 44 },
+      { header: 'Est. Time', width: 44 },
+    ];
+
+    if (activeDates.length === 0) {
+      sections.push({
+        title: `Route Assignments · ${weekdayLabel(data.dates[0])}`,
+        emptyText: 'No assigned routes for this period.',
+        columns: routeCols,
+        rows: [],
+      });
+    } else {
+      for (const d of activeDates) {
+        const dRoutes = data.routes.filter((r) => r.day === d);
+        sections.push({
+          title: `Route Assignments · ${weekdayLabel(d)}`,
+          columns: routeCols,
+          rows: dRoutes.map((r) => {
+            const handed = data.events
+              .filter((e) => e.kind === 'Split' && e.day === r.day && e.station === r.station && e.route === r.route)
+              .reduce((n, e) => n + (e.parcels ?? 0), 0);
+            return [
+              r.station,
+              routeDisplayNumber(r.route),
+              r.driver_name,
+              r.driver_code || '—',
+              r.van_name ? `${r.van_name} (${r.ownership})` : r.own_van_name ? `${r.own_van_name} (Own)` : 'Own van',
+              String(r.parcels),
+              String(handed),
+              String(r.parcels - handed),
+              r.wave || '—',
+              r.duration || '—',
+            ];
+          }),
+        });
+      }
+      if (quietDates.length > 0 && sections.length > 0) {
+        sections[sections.length - 1].footerNote = `No routes assigned on: ${quietDates.map((d) => shortDayLabel(d)).join(', ')}.`;
+      }
+    }
+
+    sections.push({
+      title: 'Route Issues & Splits',
+      emptyText: 'No issues or splits recorded.',
+      columns: [
+        { header: 'Day', width: 54 },
+        { header: 'Stn', width: 42 },
+        { header: 'Route', width: 36 },
+        { header: 'Type', width: 34 },
+        { header: 'Recorded', width: 72 },
+        { header: 'Original Driver', width: 72 },
+        { header: 'Receiving Driver', width: 72 },
+        { header: 'Van', width: 46 },
+        { header: 'Pcs', width: 30, align: 'right' },
+        { header: 'Details', width: 82 },
+      ],
+      rows: data.events.map((e) => [
+        e.day,
+        e.station,
+        routeDisplayNumber(e.route),
+        e.kind,
+        formatTorontoTimestamp(e.occurred_at),
+        e.source_name,
+        e.recipient_name || '—',
+        e.recipient_name ? e.recipient_van_name || e.recipient_own_van_name || 'Own van' : '—',
+        e.parcels !== null && e.parcels !== undefined ? String(e.parcels) : '—',
+        e.details,
+      ]),
+    });
+  }
+
+  const pdfBytes = await generateFlyvanOperationsReportPdf({
+    title: data.title,
+    periodLabel: data.periodSlug,
+    stationScope: user.isAdmin ? 'All Stations (Ottawa & Pembroke)' : `${user.station} Station`,
+    generatedLabel: formatTorontoTimestamp(new Date().toISOString()),
+    kpis: [
+      { label: 'Assigned Routes', value: String(data.routes.length) },
+      { label: 'Planned Parcels', value: String(plannedTotal) },
+      { label: 'Splits', value: String(splitCount) },
+      { label: 'Issues', value: String(issueCount) },
+    ],
+    sections,
+  });
+
+  const filename = `Flyvan-${data.view}-Report-${data.periodSlug}.pdf`;
+  return new Response(new Uint8Array(pdfBytes), {
+    headers: {
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="${filename}"`,
+      'Cache-Control': 'no-store',
+    },
+  });
+});
+
+financeRoutes.get('/reports', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+
+  const viewParam = c.req.query('view') ?? 'daily';
+  if (!user.isAdmin && (viewParam === 'monthly' || viewParam === 'yearly')) {
+    return c.text('Monthly and yearly reports require Admin access.', 403);
+  }
+
+  const data = await loadOperationsReportData(c.env.DB, user, {
+    viewParam,
+    dayParam: c.req.query('day'),
+    weekParam: c.req.query('week'),
+    monthParam: c.req.query('month'),
+    yearParam: c.req.query('year'),
+  });
+
+  const { view, day, start, month, year, dates, routes, events, invoices, overviewRows, driverAggs, title, pdfHref, invTotals } =
+    data;
+
+  const driverRows = driverAggs.map((d) => [
+    d.station,
+    d.homeStation !== d.station ? (
+      <span class="inline-flex flex-wrap items-center gap-1.5">
+        <span>{d.name}</span>
+        <Badge text={`from ${d.homeStation}`} tone="blue" />
+      </span>
+    ) : (
+      d.name
+    ),
+    d.code || '—',
+    d.days.size,
+    d.routes,
+    d.planned,
+    d.out,
+    d.received,
+    d.planned - d.out + d.received,
+  ]);
+
+  const activeRouteDates = dates.filter((d) => routes.some((r) => r.day === d));
+  const quietRouteDates = dates.filter((d) => !routes.some((r) => r.day === d));
 
   return c.html(
     <Layout
@@ -1720,7 +1992,16 @@ financeRoutes.get('/reports', async (c) => {
       pendingCount={c.get('pendingCount')}
       sundayMissingVans={c.get('sundayMissingVans')}
     >
-      <Card title="Choose Report Period" className="no-print" actions={<SecondaryButton label="Print / Save PDF" dataPrint />}>
+      <Card
+        title="Choose Report Period"
+        className="no-print"
+        actions={
+          <div class="flex flex-wrap gap-2">
+            <SecondaryButton label="Download PDF" href={pdfHref} />
+            <SecondaryButton label="Print / Save PDF" dataPrint />
+          </div>
+        }
+      >
         <div class={`grid gap-3 sm:grid-cols-2 ${user.isAdmin ? 'lg:grid-cols-4' : ''}`}>
           <form method="get" action="/reports" class="flex items-end gap-2">
             <input type="hidden" name="view" value="daily" />
@@ -1766,7 +2047,7 @@ financeRoutes.get('/reports', async (c) => {
           tableClassName="min-w-[640px] lg:min-w-0 w-full table-fixed"
           colClasses={['w-[15%]', 'w-[13%]', 'w-[10%]', 'w-[14%]', 'w-[10%]', 'w-[10%]', 'w-[28%]']}
           headers={[dates.length ? 'Date' : 'Period', 'Station', 'Routes', 'Planned Parcels', 'Splits', 'Issues', 'Supervisor Review']}
-          rows={dayRows}
+          rows={overviewRows}
         />
       </Card>
 
@@ -1847,15 +2128,15 @@ financeRoutes.get('/reports', async (c) => {
       {dates.length > 0 && (
         <>
           <Card title="Daily Route Assignments">
-            <div class="space-y-4">
-              {dates.map((d) => {
-                const dRoutes = routes.filter((r) => r.day === d);
-                return (
-                  <div class="space-y-2">
-                    <h3 class="text-sm font-bold text-brand-700">{weekdayLabel(d)}</h3>
-                    {dRoutes.length === 0 ? (
-                      <p class="text-xs text-slate-500">No assigned routes.</p>
-                    ) : (
+            {activeRouteDates.length === 0 ? (
+              <p class="text-sm text-slate-500">No assigned routes for this period.</p>
+            ) : (
+              <div class="space-y-4">
+                {activeRouteDates.map((d) => {
+                  const dRoutes = routes.filter((r) => r.day === d);
+                  return (
+                    <div class="space-y-2">
+                      <h3 class="text-sm font-bold text-brand-700">{weekdayLabel(d)}</h3>
                       <DataTable
                         compact
                         tableClassName="min-w-[700px] lg:min-w-0 w-full table-fixed"
@@ -1890,11 +2171,16 @@ financeRoutes.get('/reports', async (c) => {
                           ];
                         })}
                       />
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                    </div>
+                  );
+                })}
+                {quietRouteDates.length > 0 && (
+                  <p class="text-xs text-slate-500">
+                    No routes assigned on: {quietRouteDates.map((d) => shortDayLabel(d)).join(', ')}.
+                  </p>
+                )}
+              </div>
+            )}
           </Card>
 
           <Card title="Route Issues & Splits">
