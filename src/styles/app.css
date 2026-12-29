@@ -322,6 +322,27 @@
     cursor: not-allowed;
   }
 
+  .backup-float-toast {
+    position: fixed;
+    bottom: 1rem;
+    left: 1rem;
+    z-index: 60;
+    width: 21rem;
+    max-width: calc(100vw - 2rem);
+    border-radius: 0.875rem;
+    border: 1px solid #cbd5e1;
+    background-color: #ffffff;
+    padding: 0.875rem 1rem;
+    box-shadow: 0 14px 32px rgba(15, 23, 42, 0.18);
+  }
+
+  html.dark .backup-float-toast {
+    border-color: #433769;
+    background-color: #181326;
+    color: #f4f1fb;
+    box-shadow: 0 16px 36px rgba(0, 0, 0, 0.6);
+  }
+
   select.pill-select-green {
     background-color: #ecfdf5;
     border-color: #a7f3d0;

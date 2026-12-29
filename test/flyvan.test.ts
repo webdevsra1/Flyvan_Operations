@@ -1458,7 +1458,10 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     await saveAppSetting(env.DB, 'gdrive_connected_email', 'connect@flyvanexpress.com', env.DATA_KEY);
 
     const backupsPageHtml = await (await admin.request('/backups')).text();
-    expect(backupsPageHtml).toContain('Connected (connect@flyvanexpress.com)');
+    expect(backupsPageHtml).toContain('Connected');
+    expect(backupsPageHtml).toContain('connect@flyvanexpress.com');
+    expect(backupsPageHtml).toContain('Backup Logs');
+    expect(backupsPageHtml).toContain('data-backup-run-form');
     expect(backupsPageHtml).not.toContain('super-secret-client-secret');
     expect(backupsPageHtml).not.toContain('mock-refresh-token');
 
@@ -1659,6 +1662,21 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
 
     const backupsPageAfter = await (await admin.request('/backups')).text();
     expect(backupsPageAfter).toContain('Success');
+
+    const statusRes = await admin.request('/backups/status');
+    expect(statusRes.status).toBe(200);
+    expect(await statusRes.json()).toMatchObject({
+      ok: true,
+      trackedFiles: backup1.filesUploaded,
+      run: { id: backup3.runId, status: 'success', prunedCount: 2 },
+    });
+
+    const asyncRunRes = await admin.request('/backups/run', {
+      method: 'POST',
+      headers: { 'X-Flyvan-Async': '1' },
+    });
+    expect(asyncRunRes.status).toBe(202);
+    expect(await asyncRunRes.json()).toMatchObject({ ok: true, status: 'running' });
 
     // Sanity check AI binding exists in environment
     expect(env.AI).toBeDefined();

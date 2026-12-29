@@ -87,6 +87,7 @@ app.use('*', async (c, next) => {
 
     const skipBadges =
       url.pathname.startsWith('/api/') ||
+      url.pathname === '/backups/status' ||
       url.pathname === '/logout' ||
       url.pathname.endsWith('.csv') ||
       url.pathname.endsWith('/pdf') ||

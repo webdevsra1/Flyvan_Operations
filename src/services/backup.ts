@@ -65,7 +65,7 @@ const SETTING_KEYS = [
 const RETENTION_DAYS = 30;
 const DEFAULT_FOLDER_NAME = 'Flyvan_Backups';
 const DEFAULT_ALERT_EMAIL = 'connect@flyvanexpress.com';
-const MAX_UPLOADS_DEFAULT = 80;
+const MAX_UPLOADS_DEFAULT = 120;
 
 const encoder = new TextEncoder();
 
@@ -171,6 +171,29 @@ export async function hasCronBackupRunToday(db: D1Database, day: string): Promis
   return Boolean(row?.id);
 }
 
+export async function expireStaleRunningBackups(db: D1Database): Promise<void> {
+  const cutoffIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+  await db
+    .prepare(
+      `UPDATE backup_runs
+       SET status = 'failed', finished_at = ?, error_message = COALESCE(error_message, 'Backup timed out or was interrupted.')
+       WHERE status = 'running' AND started_at < ?`,
+    )
+    .bind(new Date().toISOString(), cutoffIso)
+    .run();
+}
+
+export async function createBackupRunRecord(db: D1Database, triggerKind: 'cron' | 'manual'): Promise<number> {
+  const insertRun = await db
+    .prepare(
+      `INSERT INTO backup_runs (started_at, trigger_kind, status, details_json)
+       VALUES (?, ?, 'running', '{}')`,
+    )
+    .bind(new Date().toISOString(), triggerKind)
+    .run();
+  return Number(insertRun.meta.last_row_id);
+}
+
 export async function runGoogleDriveBackup(
   env: Env,
   triggerKind: 'cron' | 'manual',
@@ -178,6 +201,7 @@ export async function runGoogleDriveBackup(
     maxUploads?: number;
     fetchFn?: typeof fetch;
     todayOverride?: string;
+    existingRunId?: number;
   },
 ): Promise<BackupRunResult> {
   const fetchFn: typeof fetch = options?.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
@@ -185,13 +209,7 @@ export async function runGoogleDriveBackup(
   const startedAt = new Date().toISOString();
   const today = options?.todayOverride ?? dayNow();
 
-  const insertRun = await env.DB.prepare(
-    `INSERT INTO backup_runs (started_at, trigger_kind, status, details_json)
-     VALUES (?, ?, 'running', '{}')`,
-  )
-    .bind(startedAt, triggerKind)
-    .run();
-  const runId = Number(insertRun.meta.last_row_id);
+  const runId = options?.existingRunId ?? (await createBackupRunRecord(env.DB, triggerKind));
 
   let filesUploaded = 0;
   let filesSkipped = 0;
@@ -333,6 +351,13 @@ export async function runGoogleDriveBackup(
 
       filesUploaded++;
       bytesUploaded += bytes.length;
+      if (filesUploaded === 1 || filesUploaded % 3 === 0) {
+        await env.DB.prepare(
+          'UPDATE backup_runs SET files_uploaded = ?, files_skipped = ?, bytes_uploaded = ? WHERE id = ?',
+        )
+          .bind(filesUploaded, filesSkipped, bytesUploaded, runId)
+          .run();
+      }
       return true;
     };
 

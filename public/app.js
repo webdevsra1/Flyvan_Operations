@@ -1880,4 +1880,202 @@
       }
     });
   }
+
+  // Non-blocking background Google Drive backup + bottom-left status popup across screens
+  const ACTIVE_BACKUP_KEY = 'flyvan_active_backup_run';
+  const backupRunForm = document.querySelector('form[data-backup-run-form]');
+  const initialActiveBackupId = backupRunForm?.getAttribute('data-active-backup-run-id') || '';
+  if (initialActiveBackupId) {
+    try {
+      sessionStorage.setItem(ACTIVE_BACKUP_KEY, initialActiveBackupId);
+    } catch {}
+  }
+
+  let backupPollTimer = null;
+  const getOrCreateBackupToast = () => {
+    let el = document.getElementById('flyvan-backup-toast');
+    if (!el) {
+      el = document.createElement('aside');
+      el.id = 'flyvan-backup-toast';
+      el.className = 'backup-float-toast';
+      el.setAttribute('role', 'status');
+      el.setAttribute('aria-live', 'polite');
+      document.body.appendChild(el);
+    }
+    return el;
+  };
+
+  const renderBackupToast = (run, fallbackMsg) => {
+    const toast = getOrCreateBackupToast();
+    const status = run?.status || 'running';
+    const isRunning = status === 'running';
+    const isSuccess = status === 'success';
+    const isPartial = status === 'partial';
+    const toneClass = isRunning
+      ? 'border-brand-300'
+      : isSuccess
+        ? 'border-emerald-300'
+        : isPartial
+          ? 'border-amber-300'
+          : 'border-rose-300';
+
+    toast.className = `backup-float-toast ${toneClass}`;
+    toast.innerHTML = '';
+
+    const topRow = document.createElement('div');
+    topRow.className = 'flex items-start justify-between gap-2';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'flex items-center gap-2 text-sm font-bold text-slate-900';
+
+    if (isRunning) {
+      const dot = document.createElement('span');
+      dot.className = 'inline-block h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-brand-600';
+      titleWrap.appendChild(dot);
+    }
+    const titleSpan = document.createElement('span');
+    titleSpan.textContent = isRunning
+      ? 'Backing up to Google Drive…'
+      : isSuccess
+        ? 'Google Drive Backup Complete'
+        : isPartial
+          ? 'Backup Partial (More Left)'
+          : 'Google Drive Backup Failed';
+    titleWrap.appendChild(titleSpan);
+    topRow.appendChild(titleWrap);
+
+    if (!isRunning) {
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'text-xs font-bold text-slate-400 hover:text-slate-700 cursor-pointer px-1';
+      closeBtn.setAttribute('aria-label', 'Dismiss backup status');
+      closeBtn.textContent = '✕';
+      closeBtn.addEventListener('click', () => toast.remove());
+      topRow.appendChild(closeBtn);
+    }
+    toast.appendChild(topRow);
+
+    const detail = document.createElement('p');
+    detail.className = 'mt-1.5 text-xs text-slate-600 leading-relaxed';
+    if (run) {
+      if (status === 'failed') {
+        detail.textContent = run.errorMessage || 'Backup failed. Check Backup Logs for details.';
+      } else {
+        const counts = `${run.filesUploaded} uploaded · ${run.filesSkipped} skipped (${run.bytesLabel})`;
+        detail.textContent = isRunning
+          ? `${counts}. You can switch screens freely.`
+          : `${counts}${run.prunedCount ? ` · ${run.prunedCount} pruned` : ''}.`;
+      }
+    } else {
+      detail.textContent = fallbackMsg || 'Starting backup in background…';
+    }
+    toast.appendChild(detail);
+
+    if (window.location.pathname !== '/backups') {
+      const link = document.createElement('a');
+      link.href = '/backups';
+      link.className = 'mt-2 inline-block text-xs font-semibold text-brand-700 hover:underline';
+      link.textContent = isRunning ? 'View Backups' : 'View Backup Logs';
+      toast.appendChild(link);
+    }
+  };
+
+  const setBackupBtnBusy = (busy) => {
+    const btn = backupRunForm?.querySelector('button[type="submit"], button');
+    if (!btn) return;
+    btn.disabled = busy;
+    btn.textContent = busy ? 'Backup Running…' : 'Run Backup Now';
+  };
+
+  const startBackupPolling = (runId) => {
+    if (!runId) return;
+    if (backupPollTimer) {
+      clearInterval(backupPollTimer);
+      backupPollTimer = null;
+    }
+    setBackupBtnBusy(true);
+    renderBackupToast(null, 'Starting backup in background…');
+
+    const pollOnce = async () => {
+      try {
+        const res = await fetch(`/backups/status?runId=${encodeURIComponent(runId)}`, {
+          headers: { 'X-Flyvan-Async': '1' },
+        });
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 403) {
+            try {
+              sessionStorage.removeItem(ACTIVE_BACKUP_KEY);
+            } catch {}
+            clearInterval(backupPollTimer);
+            backupPollTimer = null;
+          }
+          return;
+        }
+        const data = await res.json();
+        const run = data?.run;
+        if (!run) return;
+        renderBackupToast(run);
+
+        if (run.status !== 'running') {
+          clearInterval(backupPollTimer);
+          backupPollTimer = null;
+          try {
+            sessionStorage.removeItem(ACTIVE_BACKUP_KEY);
+          } catch {}
+          setBackupBtnBusy(false);
+
+          if (window.location.pathname === '/backups') {
+            const msg =
+              run.status === 'failed'
+                ? `error=${encodeURIComponent(run.errorMessage || 'Backup failed.')}`
+                : `success=${encodeURIComponent(
+                    `Backup ${run.status}: uploaded ${run.filesUploaded} file(s) (${run.bytesLabel}), skipped ${run.filesSkipped} unchanged, pruned ${run.prunedCount}.` +
+                      (run.status === 'partial' ? ' Click "Run Backup Now" again for remaining files.' : ''),
+                  )}`;
+            window.location.replace(`/backups?${msg}`);
+          }
+        }
+      } catch {
+        // Ignore transient network hiccup while polling
+      }
+    };
+
+    pollOnce();
+    backupPollTimer = setInterval(pollOnce, 1500);
+  };
+
+  if (backupRunForm) {
+    backupRunForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      setBackupBtnBusy(true);
+      renderBackupToast(null, 'Starting backup in background…');
+      try {
+        const res = await fetch(backupRunForm.action, {
+          method: 'POST',
+          headers: { 'X-Flyvan-Async': '1' },
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok || !data.runId) {
+          setBackupBtnBusy(false);
+          renderBackupToast({ status: 'failed', errorMessage: data?.error || 'Could not start backup.' });
+          return;
+        }
+        try {
+          sessionStorage.setItem(ACTIVE_BACKUP_KEY, String(data.runId));
+        } catch {}
+        startBackupPolling(String(data.runId));
+      } catch {
+        setBackupBtnBusy(false);
+        renderBackupToast({ status: 'failed', errorMessage: 'Network error starting backup.' });
+      }
+    });
+  }
+
+  let storedBackupRunId = '';
+  try {
+    storedBackupRunId = sessionStorage.getItem(ACTIVE_BACKUP_KEY) || '';
+  } catch {}
+  if (storedBackupRunId) {
+    startBackupPolling(storedBackupRunId);
+  }
 })();

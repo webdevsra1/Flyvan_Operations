@@ -6,6 +6,8 @@ import { emailSchema } from '../lib/validation';
 import { recordAudit } from '../services/audit';
 import { getClientIp, isSecureOrigin, issueSession, type AppVariables } from '../services/auth';
 import {
+  createBackupRunRecord,
+  expireStaleRunningBackups,
   formatBackupBytes,
   isBackupConfigured,
   loadBackupSettings,
@@ -35,6 +37,7 @@ backupRoutes.get('/backups', async (c) => {
   if (!user) return c.redirect('/login');
   if (!user.isAdmin) return c.text('Admin access required.', 403);
 
+  await expireStaleRunningBackups(c.env.DB);
   const url = new URL(c.req.url);
   const redirectUri = `${url.origin}/backups/oauth/callback`;
   const settings = await loadBackupSettings(c.env.DB, c.env);
@@ -42,27 +45,37 @@ backupRoutes.get('/backups', async (c) => {
 
   const [fileCountRow, runsRes] = await c.env.DB.batch([
     c.env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(size_bytes), 0) AS bytes FROM backup_files'),
-    c.env.DB.prepare('SELECT * FROM backup_runs ORDER BY id DESC LIMIT 20'),
+    c.env.DB.prepare('SELECT * FROM backup_runs ORDER BY id DESC LIMIT 30'),
   ]);
   const fileStats = (fileCountRow.results[0] as { n: number; bytes: number } | undefined) ?? { n: 0, bytes: 0 };
   const runs = runsRes.results as BackupRunRow[];
   const lastRun = runs[0] ?? null;
+  const activeRun = runs.find((r) => r.status === 'running') ?? null;
 
   const error = c.req.query('error');
   const success = c.req.query('success');
 
   const connLabel = configured
     ? settings.connectedEmail
-      ? `Connected (${settings.connectedEmail})`
+      ? settings.connectedEmail
       : 'Connected'
     : settings.clientId && settings.hasClientSecret
       ? 'Ready to Connect'
-      : 'Not Configured';
+      : 'Setup Required';
+
+  const parseRunWarnings = (detailsJson: string): string[] => {
+    try {
+      const parsed = JSON.parse(detailsJson) as { warnings?: unknown };
+      return Array.isArray(parsed.warnings) ? parsed.warnings.map(String) : [];
+    } catch {
+      return [];
+    }
+  };
 
   return c.html(
     <Layout
       title="Backups"
-      subtitle="Nightly 00:00 (America/Toronto) incremental backup to Google Drive with per-driver, invoice, fleet, and full DB snapshots."
+      subtitle="Automated nightly Google Drive backups at 00:00 (America/Toronto)."
       user={user}
       activePath="/backups"
       pendingCount={c.get('pendingCount')}
@@ -79,98 +92,105 @@ backupRoutes.get('/backups', async (c) => {
           tone={configured ? 'success' : 'warning'}
         />
         <StatCard
-          label="Schedule"
+          label="Daily Backup Time"
           value="00:00"
           hint="Nightly America/Toronto"
           tone="brand"
         />
         <StatCard
-          label="Synced Objects"
+          label="Synced Files"
           value={Number(fileStats.n)}
           hint={`${formatBackupBytes(Number(fileStats.bytes))} tracked`}
         />
         <StatCard
-          label="Last Run"
+          label="Last Backup"
           value={lastRun ? lastRun.status.toUpperCase() : 'None'}
-          hint={lastRun ? formatTorontoTimestamp(lastRun.started_at) : 'Run a manual backup to start'}
+          hint={lastRun ? formatTorontoTimestamp(lastRun.started_at) : 'No backup run yet'}
           tone={
             lastRun?.status === 'success'
               ? 'success'
               : lastRun?.status === 'failed'
                 ? 'danger'
-                : lastRun?.status === 'partial'
+                : lastRun?.status === 'partial' || lastRun?.status === 'running'
                   ? 'warning'
                   : 'default'
           }
         />
       </div>
 
-      <div class="grid gap-6 lg:grid-cols-2">
-        <Card
-          title="Manual Backup & Sync"
-          subtitle="Syncs only new or changed files incrementally, writes today's CSV reports & D1 JSON snapshot, and prunes daily archives older than 30 days (keeping the 1st of every month)."
-        >
-          <div class="space-y-4">
-            <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-sm text-slate-700 space-y-1.5">
-              <div>
-                <strong>Target Drive folder:</strong>{' '}
-                <code>{settings.rootFolderId ? `Folder ID ${settings.rootFolderId}` : settings.folderName}</code>
-              </div>
-              <div>
-                <strong>Failure alert email:</strong> <code>{settings.alertEmail}</code>
-              </div>
-              <div>
-                <strong>Driver SIN protection:</strong> Masked in readable CSVs; encrypted copy preserved inside <code>Database_Snapshots/</code>.
-              </div>
-            </div>
+      <Card
+        title="Google Drive Backup"
+        subtitle={`Daily automatic backup runs every night at 00:00 America/Toronto to ${
+          settings.rootFolderId ? `Folder ID ${settings.rootFolderId}` : settings.folderName
+        }.`}
+        actions={
+          configured ? (
+            <form
+              method="post"
+              action="/backups/run"
+              data-backup-run-form
+              data-active-backup-run-id={activeRun ? String(activeRun.id) : ''}
+            >
+              <PrimaryButton label={activeRun ? 'Backup Running…' : 'Run Backup Now'} />
+            </form>
+          ) : settings.clientId && settings.hasClientSecret ? (
+            <a
+              href="/backups/oauth/start"
+              class="inline-flex h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-brand-600 px-4 text-sm font-semibold text-white shadow-xs transition hover:bg-brand-700"
+            >
+              Connect Google Drive (connect@flyvanexpress.com)
+            </a>
+          ) : undefined
+        }
+      >
+        <div class="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+          <span>
+            Includes <strong>Drivers/</strong> (Profile, Licence, Vehicle, Contracts, Invoices by <code>Week __ - Date</code>),{' '}
+            <strong>Fleet/</strong>, <strong>Operations_Reports/</strong>, and <strong>Database_Snapshots/</strong>.
+          </span>
+          <span class="text-slate-500">Alerts: <code>{settings.alertEmail}</code></span>
+        </div>
+      </Card>
 
-            <div class="flex flex-wrap items-center gap-3">
-              {configured ? (
-                <form method="post" action="/backups/run">
-                  <PrimaryButton label="Run Backup Now" />
-                </form>
-              ) : settings.clientId && settings.hasClientSecret ? (
-                <a
-                  href="/backups/oauth/start"
-                  class="inline-flex h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-brand-600 px-4 text-sm font-semibold text-white shadow-xs transition hover:bg-brand-700"
-                >
-                  Connect Google Drive (connect@flyvanexpress.com)
-                </a>
-              ) : (
-                <button
-                  type="button"
-                  disabled
-                  class="inline-flex h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-brand-600 px-4 text-sm font-semibold text-white shadow-xs opacity-50 cursor-not-allowed"
-                >
-                  Run Backup Now
-                </button>
-              )}
-              {configured && settings.clientId && settings.hasClientSecret && (
-                <a
-                  href="/backups/oauth/start"
-                  class="inline-flex h-10 items-center justify-center rounded-lg border border-brand-300 bg-brand-50 px-4 text-sm font-semibold text-brand-700 transition hover:bg-brand-100"
-                >
-                  Reconnect Google Drive
-                </a>
-              )}
-              <form method="post" action="/backups/cache/reset">
-                <SecondaryButton label="Reset Sync Cache" type="submit" />
-              </form>
-            </div>
-            {!configured && (
-              <p class="text-xs font-medium text-amber-800">
-                Save your Google OAuth Client ID and Client Secret on the right, then click <strong>Connect Google Drive</strong>.
-              </p>
-            )}
-          </div>
-        </Card>
+      <Card title="Backup Logs" subtitle="Recent nightly and manual backup runs with full failure reasons and warnings." className="mt-6">
+        {runs.length === 0 ? (
+          <p class="text-sm text-slate-500">No backup runs recorded yet.</p>
+        ) : (
+          <DataTable
+            headers={['Run', 'Started (Toronto)', 'Trigger', 'Status', 'Uploaded', 'Skipped', 'Size', 'Pruned', 'Fail Reason / Details']}
+            rows={runs.map((r) => {
+              const warnings = parseRunWarnings(r.details_json);
+              return [
+                `#${r.id}`,
+                formatTorontoTimestamp(r.started_at),
+                r.trigger_kind === 'cron' ? 'Nightly 00:00' : 'Manual',
+                statusBadge(r.status),
+                String(r.files_uploaded),
+                String(r.files_skipped),
+                formatBackupBytes(r.bytes_uploaded),
+                String(r.pruned_count),
+                r.error_message ? (
+                  <div class="max-w-md text-xs font-medium text-rose-700">{r.error_message}</div>
+                ) : warnings.length > 0 ? (
+                  <div class="max-w-md text-xs text-amber-800">{warnings.join(' · ')}</div>
+                ) : (
+                  '—'
+                ),
+              ];
+            })}
+          />
+        )}
+      </Card>
 
-        <Card
-          title="Google Drive OAuth Setup (connect@flyvanexpress.com)"
-          subtitle="Uses Google Drive OAuth 2.0 (works with connect@flyvanexpress.com My Drive or Shared Drive without storage quota issues)."
-        >
-          <div class="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 space-y-1">
-            <p class="font-semibold text-slate-900">Authorized Redirect URI (copy into Google Cloud Console → OAuth Client):</p>
+      <details open={!configured} class="mt-6 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs sm:p-6">
+        <summary class="cursor-pointer list-none text-sm font-bold text-slate-800 flex items-center justify-between gap-2">
+          <span>Google Drive Connection &amp; Advanced Settings</span>
+          <span class="text-xs font-medium text-slate-500">{configured ? 'Click to expand' : 'Setup required'}</span>
+        </summary>
+
+        <div class="mt-5 space-y-5 border-t border-slate-200 pt-5">
+          <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 space-y-1">
+            <p class="font-semibold text-slate-900">Authorized Redirect URI:</p>
             <div class="flex flex-wrap items-center gap-2">
               <code id="gdrive-redirect-uri" class="rounded bg-white px-2 py-1 text-[11px] border border-slate-200 select-all">
                 {redirectUri}
@@ -212,62 +232,76 @@ backupRoutes.get('/backups', async (c) => {
             <Field label="Failure Alert Email" required className="sm:col-span-2">
               <input type="email" name="alert_email" value={settings.alertEmail} required />
             </Field>
-            <div class="flex flex-wrap items-center justify-between gap-2 sm:col-span-2">
+            <div class="flex flex-wrap items-center gap-3 sm:col-span-2">
               <PrimaryButton label="Save Google Drive Settings" />
+              {settings.clientId && settings.hasClientSecret && (
+                <a
+                  href="/backups/oauth/start"
+                  class="inline-flex h-10 items-center justify-center rounded-lg border border-brand-300 bg-brand-50 px-4 text-sm font-semibold text-brand-700 transition hover:bg-brand-100"
+                >
+                  {configured ? 'Reconnect Google Drive' : 'Connect Google Drive (connect@flyvanexpress.com)'}
+                </a>
+              )}
             </div>
           </form>
-          {configured && (
-            <form method="post" action="/backups/disconnect" class="mt-3 border-t border-slate-200 pt-3">
-              <SecondaryButton label="Disconnect Google Drive Token" type="submit" />
+
+          <div class="flex flex-wrap items-center gap-3 border-t border-slate-200 pt-4">
+            <form method="post" action="/backups/cache/reset">
+              <SecondaryButton label="Reset Sync Cache" type="submit" />
             </form>
-          )}
-        </Card>
-      </div>
-
-      <Card title="Google Drive Folder Layout" className="mt-6">
-        <pre class="overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-relaxed text-slate-800">{`${settings.folderName || 'Flyvan_Backups'}/
-├── Drivers/
-│   └── <Driver Name> (<Driver Code>)/
-│       ├── Profile.csv                    (SIN masked)
-│       ├── Licence/                       (front & back images)
-│       ├── Vehicle/                       (Vehicle_Details.csv + registration)
-│       ├── Contracts/                     (signed & counter-signed PDFs)
-│       └── Invoices/
-│           ├── Invoices_Summary.csv
-│           └── Week 52 - 2026-12-21/      (Flyvan Statement PDF + Intelcom Source PDF)
-├── Fleet/
-│   └── <Van Name> (<Company | Rental | Driver Owned>)/
-│       ├── Van_Details.csv
-│       ├── Registration/                  (registration photo)
-│       ├── Mileage_History.csv
-│       └── Repairs_History.csv
-├── Operations_Reports/YYYY-MM-DD/         (30 daily + 1st-of-month archives)
-├── Contract_Templates/                    (active & archived blank PDFs)
-└── Database_Snapshots/                    (flyvan_db_YYYY-MM-DD.json, 30 daily + 1st-of-month)`}</pre>
-      </Card>
-
-      <Card title="Recent Backup Runs" className="mt-6">
-        {runs.length === 0 ? (
-          <p class="text-sm text-slate-500">No backup runs recorded yet.</p>
-        ) : (
-          <DataTable
-            headers={['Run', 'Started (Toronto)', 'Trigger', 'Status', 'Uploaded', 'Skipped', 'Size', 'Pruned', 'Notes / Error']}
-            rows={runs.map((r) => [
-              `#${r.id}`,
-              formatTorontoTimestamp(r.started_at),
-              r.trigger_kind === 'cron' ? 'Nightly 00:00' : 'Manual',
-              statusBadge(r.status),
-              String(r.files_uploaded),
-              String(r.files_skipped),
-              formatBackupBytes(r.bytes_uploaded),
-              String(r.pruned_count),
-              r.error_message ? <span class="text-xs font-medium text-rose-700">{r.error_message}</span> : '—',
-            ])}
-          />
-        )}
-      </Card>
+            {configured && (
+              <form method="post" action="/backups/disconnect">
+                <SecondaryButton label="Disconnect Google Drive Token" type="submit" />
+              </form>
+            )}
+          </div>
+        </div>
+      </details>
     </Layout>,
   );
+});
+
+backupRoutes.get('/backups/status', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ ok: false, error: 'Unauthorized' }, 401);
+  if (!user.isAdmin) return c.json({ ok: false, error: 'Admin access required.' }, 403);
+
+  await expireStaleRunningBackups(c.env.DB);
+  const runIdParam = Number(c.req.query('runId'));
+  const runQuery =
+    Number.isInteger(runIdParam) && runIdParam > 0
+      ? c.env.DB.prepare('SELECT * FROM backup_runs WHERE id = ?').bind(runIdParam)
+      : c.env.DB.prepare('SELECT * FROM backup_runs ORDER BY id DESC LIMIT 1');
+
+  const [runRes, fileCountRes] = await c.env.DB.batch([
+    runQuery,
+    c.env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(size_bytes), 0) AS bytes FROM backup_files'),
+  ]);
+  const run = (runRes.results[0] as BackupRunRow | undefined) ?? null;
+  const stats = (fileCountRes.results[0] as { n: number; bytes: number } | undefined) ?? { n: 0, bytes: 0 };
+
+  return c.json({
+    ok: true,
+    trackedFiles: Number(stats.n),
+    trackedBytesLabel: formatBackupBytes(Number(stats.bytes)),
+    run: run
+      ? {
+          id: run.id,
+          status: run.status,
+          triggerKind: run.trigger_kind,
+          startedAt: run.started_at,
+          startedLabel: formatTorontoTimestamp(run.started_at),
+          finishedAt: run.finished_at,
+          filesUploaded: run.files_uploaded,
+          filesSkipped: run.files_skipped,
+          bytesUploaded: run.bytes_uploaded,
+          bytesLabel: formatBackupBytes(run.bytes_uploaded),
+          prunedCount: run.pruned_count,
+          errorMessage: run.error_message,
+          detailsJson: run.details_json,
+        }
+      : null,
+  });
 });
 
 backupRoutes.post('/backups/settings', async (c) => {
@@ -496,27 +530,55 @@ backupRoutes.post('/backups/run', async (c) => {
   const user = c.get('user');
   if (!user) return c.redirect('/login');
   if (!user.isAdmin) return c.text('Admin access required.', 403);
+  const isAsync = c.req.header('X-Flyvan-Async') === '1';
 
-  const result = await runGoogleDriveBackup(c.env, 'manual');
-  await recordAudit({
-    db: c.env.DB,
-    actorUserId: user.id,
-    actorUsername: user.username,
-    action: 'backup_manual_run',
-    targetType: 'backup',
-    targetId: result.runId,
-    details: {
-      status: result.status,
-      filesUploaded: result.filesUploaded,
-      filesSkipped: result.filesSkipped,
-      prunedCount: result.prunedCount,
-      hasMore: result.hasMore,
-      errorMessage: result.errorMessage ?? null,
-    },
-    ip: getClientIp(c),
-    dataKey: c.env.DATA_KEY,
-  });
+  await expireStaleRunningBackups(c.env.DB);
+  const existingRunning = await c.env.DB.prepare(
+    "SELECT id FROM backup_runs WHERE status = 'running' ORDER BY id DESC LIMIT 1",
+  ).first<{ id: number }>();
 
+  if (existingRunning) {
+    if (isAsync) {
+      return c.json({ ok: true, runId: existingRunning.id, status: 'running', alreadyRunning: true }, 202);
+    }
+    return c.redirect('/backups?success=' + encodeURIComponent(`Backup #${existingRunning.id} is already running in the background.`));
+  }
+
+  const runId = await createBackupRunRecord(c.env.DB, 'manual');
+  const ip = getClientIp(c);
+  const runAndAudit = async () => {
+    const result = await runGoogleDriveBackup(c.env, 'manual', { existingRunId: runId });
+    await recordAudit({
+      db: c.env.DB,
+      actorUserId: user.id,
+      actorUsername: user.username,
+      action: 'backup_manual_run',
+      targetType: 'backup',
+      targetId: result.runId,
+      details: {
+        status: result.status,
+        filesUploaded: result.filesUploaded,
+        filesSkipped: result.filesSkipped,
+        prunedCount: result.prunedCount,
+        hasMore: result.hasMore,
+        errorMessage: result.errorMessage ?? null,
+      },
+      ip,
+      dataKey: c.env.DATA_KEY,
+    });
+    return result;
+  };
+
+  if (isAsync) {
+    try {
+      c.executionCtx.waitUntil(runAndAudit());
+    } catch {
+      await runAndAudit();
+    }
+    return c.json({ ok: true, runId, status: 'running' }, 202);
+  }
+
+  const result = await runAndAudit();
   if (result.status === 'failed') {
     return c.redirect('/backups?error=' + encodeURIComponent(result.errorMessage || 'Backup failed.'));
   }
