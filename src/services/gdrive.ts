@@ -53,6 +53,8 @@ export function buildGoogleOAuthUrl(params: {
   return `https://accounts.google.com/o/oauth2/v2/auth?${qs.toString()}`;
 }
 
+const defaultFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
+
 export async function exchangeGoogleOAuthCode(
   params: {
     code: string;
@@ -60,7 +62,7 @@ export async function exchangeGoogleOAuthCode(
     clientSecret: string;
     redirectUri: string;
   },
-  fetchFn: typeof fetch = fetch,
+  fetchFn: typeof fetch = defaultFetch,
 ): Promise<{ refreshToken: string; accessToken: string; email: string }> {
   const res = await fetchFn(OAUTH_TOKEN_URL, {
     method: 'POST',
@@ -112,7 +114,7 @@ export async function refreshGoogleAccessToken(
     clientSecret: string;
     refreshToken: string;
   },
-  fetchFn: typeof fetch = fetch,
+  fetchFn: typeof fetch = defaultFetch,
 ): Promise<string> {
   const res = await fetchFn(OAUTH_TOKEN_URL, {
     method: 'POST',
@@ -138,15 +140,20 @@ export async function refreshGoogleAccessToken(
 }
 
 export class GDriveClient {
+  private readonly fetchFn: typeof fetch;
+
   constructor(
     private readonly accessToken: string,
-    private readonly fetchFn: typeof fetch = fetch,
-  ) {}
+    fetchFn: typeof fetch = defaultFetch,
+  ) {
+    this.fetchFn = (input, init) => fetchFn(input, init);
+  }
 
   private async request(url: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers);
     headers.set('Authorization', `Bearer ${this.accessToken}`);
-    return this.fetchFn(url, { ...init, headers });
+    const fn = this.fetchFn;
+    return fn(url, { ...init, headers });
   }
 
   async verifyFolderExists(folderId: string): Promise<boolean> {

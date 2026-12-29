@@ -180,7 +180,7 @@ export async function runGoogleDriveBackup(
     todayOverride?: string;
   },
 ): Promise<BackupRunResult> {
-  const fetchFn = options?.fetchFn ?? fetch;
+  const fetchFn: typeof fetch = options?.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
   const maxUploads = options?.maxUploads ?? MAX_UPLOADS_DEFAULT;
   const startedAt = new Date().toISOString();
   const today = options?.todayOverride ?? dayNow();
