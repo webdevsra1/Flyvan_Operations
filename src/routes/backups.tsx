@@ -27,9 +27,47 @@ function oauthStateCookieName(url: URL): string {
 
 function statusBadge(status: string) {
   if (status === 'success') return <Badge text="Success" tone="green" />;
-  if (status === 'partial') return <Badge text="Partial (More left)" tone="amber" />;
+  if (status === 'partial') {
+    return (
+      <div class="space-y-0.5">
+        <Badge text="Partial" tone="amber" />
+        <div class="text-[10px] font-medium text-amber-700">More left</div>
+      </div>
+    );
+  }
   if (status === 'running') return <Badge text="Running" tone="blue" />;
   return <Badge text="Failed" tone="red" />;
+}
+
+function splitTorontoDateTime(ts: string): { date: string; time: string } {
+  const full = formatTorontoTimestamp(ts);
+  const parts = full.split(', ');
+  if (parts.length >= 3) {
+    return { date: `${parts[0]}, ${parts[1]}`, time: parts.slice(2).join(', ') };
+  }
+  return { date: full, time: '' };
+}
+
+function summarizeBackupError(msg: string): { summary: string; raw: string | null } {
+  const trimmed = msg.trim();
+  const jsonStart = trimmed.indexOf('{');
+  if (jsonStart >= 0) {
+    try {
+      const parsed = JSON.parse(trimmed.slice(jsonStart)) as { error?: { message?: string } };
+      const inner = parsed?.error?.message?.trim();
+      if (inner) {
+        const prefix = trimmed.slice(0, jsonStart).replace(/[:\s-]+$/, '').trim();
+        const summary = prefix ? `${prefix}: ${inner}` : inner;
+        return { summary, raw: trimmed };
+      }
+    } catch {
+      // fall through to plain text fallback
+    }
+  }
+  if (trimmed.length > 180) {
+    return { summary: `${trimmed.slice(0, 177)}…`, raw: trimmed };
+  }
+  return { summary: trimmed, raw: null };
 }
 
 backupRoutes.get('/backups', async (c) => {
@@ -157,22 +195,59 @@ backupRoutes.get('/backups', async (c) => {
           <p class="text-sm text-slate-500">No backup runs recorded yet.</p>
         ) : (
           <DataTable
-            headers={['Run', 'Started (Toronto)', 'Trigger', 'Status', 'Uploaded', 'Skipped', 'Size', 'Pruned', 'Fail Reason / Details']}
+            compact
+            tableClassName="min-w-[680px] lg:min-w-0 lg:w-full lg:table-fixed"
+            colClasses={[
+              'lg:w-14',
+              'lg:w-28',
+              'lg:w-20',
+              'lg:w-24',
+              'lg:w-34',
+              'lg:w-22',
+              'lg:w-auto [overflow-wrap:anywhere]',
+            ]}
+            headers={['Run', 'Started', 'Trigger', 'Status', 'Files', 'Size', 'Fail Reason / Details']}
             rows={runs.map((r) => {
               const warnings = parseRunWarnings(r.details_json);
+              const started = splitTorontoDateTime(r.started_at);
+              const errInfo = r.error_message ? summarizeBackupError(r.error_message) : null;
               return [
-                `#${r.id}`,
-                formatTorontoTimestamp(r.started_at),
-                r.trigger_kind === 'cron' ? 'Nightly 00:00' : 'Manual',
+                <span class="whitespace-nowrap font-semibold text-slate-900">#{r.id}</span>,
+                <div class="whitespace-nowrap">
+                  <div class="font-medium text-slate-900">{started.date}</div>
+                  {started.time && (
+                    <div class="text-[11px] text-slate-500"> {started.time}</div>
+                  )}
+                </div>,
+                <div class="whitespace-nowrap">
+                  <div>{r.trigger_kind === 'cron' ? 'Nightly' : 'Manual'}</div>
+                  {r.trigger_kind === 'cron' && <div class="text-[11px] text-slate-500"> 00:00</div>}
+                </div>,
                 statusBadge(r.status),
-                String(r.files_uploaded),
-                String(r.files_skipped),
-                formatBackupBytes(r.bytes_uploaded),
-                String(r.pruned_count),
-                r.error_message ? (
-                  <div class="max-w-md text-xs font-medium text-rose-700">{r.error_message}</div>
+                <div class="whitespace-nowrap tabular-nums">
+                  <div class="font-medium text-slate-900">{r.files_uploaded} uploaded</div>
+                  <div class="text-[11px] text-slate-500">
+                    {' '}
+                    {r.files_skipped} skip · {r.pruned_count} pruned
+                  </div>
+                </div>,
+                <span class="whitespace-nowrap tabular-nums font-medium">{formatBackupBytes(r.bytes_uploaded)}</span>,
+                errInfo ? (
+                  <div class="min-w-0 text-xs font-medium text-rose-700 [overflow-wrap:anywhere]">
+                    <div>{errInfo.summary}</div>
+                    {errInfo.raw && (
+                      <details class="mt-1">
+                        <summary class="cursor-pointer text-[11px] font-normal text-slate-500 underline hover:text-slate-700">
+                          Raw details
+                        </summary>
+                        <div class="mt-1 rounded bg-slate-50 p-1.5 font-mono text-[11px] font-normal text-slate-700 [overflow-wrap:anywhere]">
+                          {errInfo.raw}
+                        </div>
+                      </details>
+                    )}
+                  </div>
                 ) : warnings.length > 0 ? (
-                  <div class="max-w-md text-xs text-amber-800">{warnings.join(' · ')}</div>
+                  <div class="min-w-0 text-xs text-amber-800 [overflow-wrap:anywhere]">{warnings.join(' · ')}</div>
                 ) : (
                   '—'
                 ),

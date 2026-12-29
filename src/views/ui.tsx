@@ -181,13 +181,22 @@ export function DataTable({
   headers,
   rows,
   rowClass,
+  compact = false,
+  tableClassName = '',
+  colClasses,
 }: {
   headers: string[];
   rows: Array<Array<unknown>>;
   rowClass?: (row: Array<unknown>, index: number) => string;
+  compact?: boolean;
+  tableClassName?: string;
+  colClasses?: string[];
 }) {
   const sortable = rows.length > 1;
   const filterable = rows.length >= 6;
+  const thPad = compact ? 'px-2.5 py-2 text-[11px]' : 'px-3.5 py-2.5';
+  const tdPad = compact ? 'whitespace-normal px-2.5 py-2 align-top text-xs text-slate-800' : 'whitespace-pre-line px-3.5 py-2.5 align-top text-slate-800';
+  const tblCls = tableClassName || 'min-w-full';
   return (
     <div data-table-wrap class="space-y-2">
       {filterable && (
@@ -205,11 +214,11 @@ export function DataTable({
         </div>
       )}
       <div class="overflow-x-auto rounded-xl border border-slate-200">
-        <table data-sort-table={sortable ? '1' : undefined} class="min-w-full divide-y divide-slate-200 text-left text-sm">
+        <table data-sort-table={sortable ? '1' : undefined} class={`${tblCls} divide-y divide-slate-200 text-left text-sm`}>
           <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
             <tr>
               {headers.map((h, colIdx) => (
-                <th scope="col" class="whitespace-nowrap px-3.5 py-2.5">
+                <th scope="col" class={`whitespace-nowrap ${thPad} ${colClasses?.[colIdx] ?? ''}`}>
                   {sortable ? (
                     <button
                       type="button"
@@ -229,8 +238,8 @@ export function DataTable({
           <tbody class="divide-y divide-slate-100 bg-white">
             {rows.map((row, idx) => (
               <tr class={rowClass ? rowClass(row, idx) : 'hover:bg-slate-50/70'}>
-                {row.map((cell) => (
-                  <td class="whitespace-pre-line px-3.5 py-2.5 align-top text-slate-800">{cell}</td>
+                {row.map((cell, colIdx) => (
+                  <td class={`${tdPad} ${colClasses?.[colIdx] ?? ''}`}>{cell}</td>
                 ))}
               </tr>
             ))}
