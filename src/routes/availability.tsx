@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import {
   AVAILABILITY_STATUSES,
   STATIONS,
+  WHATSAPP_FOOTER,
   dayNow,
   offsetDay,
   routeDisplayNumber,
@@ -132,6 +133,7 @@ async function loadTomorrowAvailabilitySummaries(
       driverCounts[st] = names.length;
       return `${st} (${names.length} available)\n${names.join('\n')}`;
     }),
+    WHATSAPP_FOOTER,
   ].join('\n\n');
   const fleetSummary = [
     `Flyvan Fleet Availability · ${tomorrow}`,
@@ -140,6 +142,7 @@ async function loadTomorrowAvailabilitySummaries(
       fleetCounts[st] = names.length;
       return `${st} (${names.length} available)\n${names.join('\n')}`;
     }),
+    WHATSAPP_FOOTER,
   ].join('\n\n');
 
   return { summary, fleetSummary, driverCounts, fleetCounts };

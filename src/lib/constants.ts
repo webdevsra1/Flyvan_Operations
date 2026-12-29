@@ -43,6 +43,8 @@ export const WORK_DECLARATION_TEXT =
 export const SIGNATURE_CONSENT_TEXT =
   'I agree to use electronic records and signatures for these documents. I have opened and reviewed each selected document. By typing my full legal name and submitting, I intend to sign each document listed above.';
 
+export const WHATSAPP_FOOTER = 'Thank You\n𝗙𝗹𝘆𝘃𝗮𝗻 𝗘𝘅𝗽𝗿𝗲𝘀𝘀';
+
 export const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 export const MAX_PDF_BYTES = 5 * 1024 * 1024;
 export const MAX_BATCH_PDF_COUNT = 20;

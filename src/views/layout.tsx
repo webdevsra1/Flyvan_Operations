@@ -45,6 +45,7 @@ const NAV_GROUPS: NavGroup[] = [
       { href: '/drivers', label: 'Drivers', icon: 'drivers' },
       { href: '/onboarding', label: 'Onboarding', icon: 'onboarding' },
       { href: '/fleet', label: 'Fleet', icon: 'fleet' },
+      { href: '/reports', label: 'Reports', icon: 'reports' },
     ],
   },
   {
@@ -54,7 +55,6 @@ const NAV_GROUPS: NavGroup[] = [
       { href: '/invoices', label: 'Invoices', icon: 'invoices', adminOnly: true },
       { href: '/accounts', label: 'Accounts', icon: 'accounts', adminOnly: true },
       { href: '/payments', label: 'Payments', icon: 'payments', adminOnly: true },
-      { href: '/reports', label: 'Reports', icon: 'reports', adminOnly: true },
       { href: '/commission', label: 'Commission', icon: 'commission', adminOnly: true },
     ],
   },

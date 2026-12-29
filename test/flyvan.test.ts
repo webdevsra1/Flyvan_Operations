@@ -1101,6 +1101,9 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     const dispatchAfterInactive = await (await admin.request(`/dispatch?day=${weekMon}&station=Ottawa`)).text();
     expect(dispatchAfterInactive).not.toContain('Ottawa Van 1 · Company');
     expect(dispatchAfterInactive).toContain('data-filter-search="routes"');
+    expect(dispatchAfterInactive).toContain('Thank You\n𝗙𝗹𝘆𝘃𝗮𝗻 𝗘𝘅𝗽𝗿𝗲𝘀𝘀');
+    const availFooterHtml = await (await admin.request('/availability')).text();
+    expect(availFooterHtml).toContain('Thank You\n𝗙𝗹𝘆𝘃𝗮𝗻 𝗘𝘅𝗽𝗿𝗲𝘀𝘀');
 
     const invoicesFilterHtml = await (await admin.request(`/invoices?week=${weekMon}`)).text();
     expect(invoicesFilterHtml).toContain('data-filter-search="invoices"');
@@ -1108,6 +1111,23 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     // Reports tag cross-station driver allocations
     const reportHtml = await (await admin.request(`/reports?view=daily&day=${tue}`)).text();
     expect(reportHtml).toContain('from Ottawa');
+
+    // Supervisor can view station-scoped Daily & Weekly reports only (no Monthly, Yearly, or Invoice summary)
+    const supDashHtml = await (await sup.request('/')).text();
+    expect(supDashHtml).toContain('/reports');
+    const supDailyRes = await sup.request(`/reports?view=daily&day=${tue}`);
+    expect(supDailyRes.status).toBe(200);
+    const supDailyHtml = await supDailyRes.text();
+    expect(supDailyHtml).toContain('Pembroke');
+    expect(supDailyHtml).not.toContain('value="monthly"');
+    expect(supDailyHtml).not.toContain('value="yearly"');
+    const supWeeklyRes = await sup.request(`/reports?view=weekly&week=${weekMon}`);
+    expect(supWeeklyRes.status).toBe(200);
+    const supWeeklyHtml = await supWeeklyRes.text();
+    expect(supWeeklyHtml).not.toContain('Invoice &amp; Accounts Summary');
+    expect(supWeeklyHtml).not.toContain('value="monthly"');
+    expect((await sup.request('/reports?view=monthly')).status).toBe(403);
+    expect((await sup.request('/reports?view=yearly')).status).toBe(403);
 
     // Uploading an unused draft contract allows deleting it cleanly; uploading a same-title replacement auto-archives the old one
     const tempDraftPdf = await PDFDocument.create();

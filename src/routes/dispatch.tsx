@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import {
   STATIONS,
+  WHATSAPP_FOOTER,
   dayNow,
   formatTorontoTimestamp,
   offsetDay,
@@ -690,10 +691,10 @@ dispatchRoutes.get('/dispatch', async (c) => {
           <textarea
             id="client-whatsapp-list"
             readonly
-            rows={Math.max(5, Math.min(24, clientRows.length + 4))}
+            rows={Math.max(7, Math.min(26, clientRows.length + 6))}
             class="font-mono text-xs leading-relaxed"
           >
-            {heading + clientRows.join('\n')}
+            {[heading.trimEnd(), clientRows.join('\n'), WHATSAPP_FOOTER].filter(Boolean).join('\n\n')}
           </textarea>
           <div class="mt-3 flex items-center gap-3">
             <SecondaryButton label="Copy Client List" dataCopy="client-whatsapp-list" />
@@ -705,10 +706,10 @@ dispatchRoutes.get('/dispatch', async (c) => {
           <textarea
             id="driver-whatsapp-list"
             readonly
-            rows={Math.max(5, Math.min(24, driverRows.length + 4))}
+            rows={Math.max(7, Math.min(26, driverRows.length + 6))}
             class="font-mono text-xs leading-relaxed"
           >
-            {heading + driverRows.join('\n')}
+            {[heading.trimEnd(), driverRows.join('\n'), WHATSAPP_FOOTER].filter(Boolean).join('\n\n')}
           </textarea>
           <div class="mt-3 flex items-center gap-3">
             <SecondaryButton label="Copy Driver List" dataCopy="driver-whatsapp-list" />

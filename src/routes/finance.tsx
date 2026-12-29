@@ -1466,11 +1466,15 @@ financeRoutes.get('/payments', async (c) => {
 financeRoutes.get('/reports', async (c) => {
   const user = c.get('user');
   if (!user) return c.redirect('/login');
-  if (!user.isAdmin) return c.text('Admin access required.', 403);
 
   const today = dayNow();
   const viewParam = c.req.query('view') ?? 'daily';
   const view = ['daily', 'weekly', 'monthly', 'yearly'].includes(viewParam) ? viewParam : 'daily';
+  if (!user.isAdmin && (view === 'monthly' || view === 'yearly')) {
+    return c.text('Monthly and yearly reports require Admin access.', 403);
+  }
+  const reportStations = user.isAdmin ? [...STATIONS] : [user.station!];
+
   const day = validDay(c.req.query('day')) ? c.req.query('day')! : today;
   const start = weekStart(validDay(c.req.query('week')) ? c.req.query('week')! : day);
   const end = offsetDay(start, 6);
@@ -1489,7 +1493,14 @@ financeRoutes.get('/reports', async (c) => {
           ? new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).toISOString().slice(0, 10)
           : `${year}-12-31`;
 
-  const [routesRes, eventsRes, reviewsRes, invoicesRes] = await c.env.DB.batch([
+  const stationWhereRoutes = user.isAdmin ? '' : ' AND r.station = ?';
+  const stationWhereEvents = user.isAdmin ? '' : ' AND e.station = ?';
+  const stationWhereReviews = user.isAdmin ? '' : ' AND station = ?';
+  const routesBind = user.isAdmin ? [from, to] : [from, to, user.station!];
+  const eventsBind = user.isAdmin ? [from, to] : [from, to, user.station!];
+  const reviewsBind = user.isAdmin ? [from, to] : [from, to, user.station!];
+
+  const [routesRes, eventsRes, reviewsRes, invoicesRes] = await Promise.all([
     c.env.DB.prepare(
       `SELECT r.day, r.station, r.route, r.driver_id, r.parcels, d.name AS driver_name, d.driver_code,
               d.station AS home_station,
@@ -1499,9 +1510,11 @@ financeRoutes.get('/reports', async (c) => {
        LEFT JOIN fleet f ON f.id = r.van_id
        LEFT JOIN driver_vehicles dv ON dv.driver_id = r.driver_id AND dv.stage = 'approved' AND dv.choice = 'own'
        LEFT JOIN route_plans rp ON rp.day = r.day AND rp.station = r.station AND rp.route = r.route
-       WHERE r.day BETWEEN ? AND ?
+       WHERE r.day BETWEEN ? AND ?${stationWhereRoutes}
        ORDER BY r.day, r.station, r.route`,
-    ).bind(from, to),
+    )
+      .bind(...routesBind)
+      .all(),
     c.env.DB.prepare(
       `SELECT e.*, src.name AS source_name, src.driver_code AS source_code, src.station AS source_home_station,
               rec.name AS recipient_name, rec.driver_code AS recipient_code, rec.station AS recipient_home_station,
@@ -1511,17 +1524,25 @@ financeRoutes.get('/reports', async (c) => {
        LEFT JOIN drivers rec ON rec.id = e.recipient_id
        LEFT JOIN fleet f ON f.id = e.recipient_van_id
        LEFT JOIN driver_vehicles dv ON dv.driver_id = e.recipient_id AND dv.stage = 'approved' AND dv.choice = 'own'
-       WHERE e.day BETWEEN ? AND ?
+       WHERE e.day BETWEEN ? AND ?${stationWhereEvents}
        ORDER BY e.day, e.station, e.occurred_at, e.id`,
-    ).bind(from, to),
-    c.env.DB.prepare('SELECT * FROM dispatch_reviews WHERE day BETWEEN ? AND ?').bind(from, to),
-    c.env.DB.prepare(
-      `SELECT ic.*, d.name, d.driver_code, d.address
-       FROM invoice_checks ic
-       JOIN drivers d ON d.id = ic.driver_id
-       WHERE ic.week_start BETWEEN ? AND ?
-       ORDER BY ic.week_start, ic.station, d.name`,
-    ).bind(from, to),
+    )
+      .bind(...eventsBind)
+      .all(),
+    c.env.DB.prepare(`SELECT * FROM dispatch_reviews WHERE day BETWEEN ? AND ?${stationWhereReviews}`)
+      .bind(...reviewsBind)
+      .all(),
+    user.isAdmin && view !== 'daily'
+      ? c.env.DB.prepare(
+          `SELECT ic.*, d.name, d.driver_code, d.address
+           FROM invoice_checks ic
+           JOIN drivers d ON d.id = ic.driver_id
+           WHERE ic.week_start BETWEEN ? AND ?
+           ORDER BY ic.week_start, ic.station, d.name`,
+        )
+          .bind(from, to)
+          .all()
+      : Promise.resolve({ results: [] as InvoiceRow[] }),
   ]);
 
   const routes = routesRes.results as Array<{
@@ -1587,7 +1608,7 @@ financeRoutes.get('/reports', async (c) => {
   }
 
   const dayRows = periods.flatMap((period) =>
-    STATIONS.map((st) => {
+    reportStations.map((st) => {
       const stRoutes = routes.filter((r) => r.day >= period.from && r.day <= period.to && r.station === st);
       const stEvents = events.filter((e) => e.day >= period.from && e.day <= period.to && e.station === st);
       const stReviews = reviews.filter((r) => r.day >= period.from && r.day <= period.to && r.station === st);
@@ -1693,13 +1714,14 @@ financeRoutes.get('/reports', async (c) => {
   return c.html(
     <Layout
       title={title}
+      subtitle={user.isAdmin ? undefined : `${user.station} · Daily & Weekly Reports`}
       user={user}
       activePath="/reports"
       pendingCount={c.get('pendingCount')}
       sundayMissingVans={c.get('sundayMissingVans')}
     >
       <Card title="Choose Report Period" className="no-print" actions={<SecondaryButton label="Print / Save PDF" dataPrint />}>
-        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div class={`grid gap-3 sm:grid-cols-2 ${user.isAdmin ? 'lg:grid-cols-4' : ''}`}>
           <form method="get" action="/reports" class="flex items-end gap-2">
             <input type="hidden" name="view" value="daily" />
             <Field label="Daily" className="flex-1">
@@ -1714,20 +1736,24 @@ financeRoutes.get('/reports', async (c) => {
             </Field>
             <PrimaryButton label="View" />
           </form>
-          <form method="get" action="/reports" class="flex items-end gap-2">
-            <input type="hidden" name="view" value="monthly" />
-            <Field label="Monthly" className="flex-1">
-              <input name="month" type="month" required value={month} />
-            </Field>
-            <PrimaryButton label="View" />
-          </form>
-          <form method="get" action="/reports" class="flex items-end gap-2">
-            <input type="hidden" name="view" value="yearly" />
-            <Field label="Yearly" className="flex-1">
-              <input name="year" type="number" min={2000} max={2099} required value={year} />
-            </Field>
-            <PrimaryButton label="View" />
-          </form>
+          {user.isAdmin && (
+            <>
+              <form method="get" action="/reports" class="flex items-end gap-2">
+                <input type="hidden" name="view" value="monthly" />
+                <Field label="Monthly" className="flex-1">
+                  <input name="month" type="month" required value={month} />
+                </Field>
+                <PrimaryButton label="View" />
+              </form>
+              <form method="get" action="/reports" class="flex items-end gap-2">
+                <input type="hidden" name="view" value="yearly" />
+                <Field label="Yearly" className="flex-1">
+                  <input name="year" type="number" min={2000} max={2099} required value={year} />
+                </Field>
+                <PrimaryButton label="View" />
+              </form>
+            </>
+          )}
         </div>
       </Card>
 
@@ -1761,7 +1787,7 @@ financeRoutes.get('/reports', async (c) => {
         )}
       </Card>
 
-      {view !== 'daily' && (
+      {user.isAdmin && view !== 'daily' && (
         <Card
           title="Invoice & Accounts Summary"
           subtitle={`${invoices.length} invoices · Intelcom ${formatMoney(invTotals.intelcom)} · Commission ${formatMoney(invTotals.commission)} · Vehicles ${formatMoney(invTotals.vans)} · WSIB ${formatMoney(invTotals.wsib)} · Driver Net ${formatMoney(invTotals.net)}`}

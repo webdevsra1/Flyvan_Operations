@@ -295,6 +295,7 @@ dashboardRoutes.get('/', async (c) => {
         { href: '/drivers', label: 'Driver Directory', desc: 'Search drivers, documents & contract evidence', icon: 'drivers', badge: incompleteDrivers ? `${incompleteDrivers} incomplete` : undefined },
         { href: '/onboarding', label: 'Onboarding Queue', desc: 'Invite drivers & approve submissions', icon: 'onboarding', badge: pendingOnboarding ? `${pendingOnboarding} pending` : undefined },
         { href: '/fleet', label: 'Fleet & Maintenance', desc: 'Company/rental vans, Sunday mileage & oil alerts', icon: 'fleet', badge: overdueOilVans.length ? `${overdueOilVans.length} oil due` : expiringRentalsRows.length ? `${expiringRentalsRows.length} rental due` : sundayMissing.length ? `${sundayMissing.length} due` : undefined },
+        { href: '/reports', label: 'Operations Reports', desc: user.isAdmin ? 'Routes, splits, driver allocations & finances' : `${user.station} daily & weekly operations reports`, icon: 'reports' },
       ],
     },
     {
@@ -304,7 +305,6 @@ dashboardRoutes.get('/', async (c) => {
         { href: '/invoices', label: 'Intelcom Invoices', desc: 'Bulk PDF import & weekly calculations', icon: 'invoices', adminOnly: true, badge: pendingInvoices ? `${pendingInvoices} to review` : undefined },
         { href: '/accounts', label: 'Accounts', desc: 'Weekly, monthly & yearly totals', icon: 'accounts', adminOnly: true },
         { href: '/payments', label: 'Payments & CSV', desc: 'Ready-to-pay driver payout sheets', icon: 'payments', adminOnly: true },
-        { href: '/reports', label: 'Operations Reports', desc: 'Routes, splits, driver allocations & finances', icon: 'reports', adminOnly: true },
         { href: '/commission', label: 'Commission Rates', desc: 'Ottawa & Pembroke default rates', icon: 'commission', adminOnly: true },
       ],
     },
