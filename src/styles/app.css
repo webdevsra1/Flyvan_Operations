@@ -700,6 +700,9 @@
 }
 
 @media print {
+  @page {
+    margin: 0.4in;
+  }
   .no-print {
     display: none !important;
   }
@@ -710,9 +713,45 @@
   body {
     background: #ffffff !important;
     color: #000000 !important;
+    font-size: 11px !important;
   }
   .print-clean {
     box-shadow: none !important;
     border-color: #cbd5e1 !important;
+    padding: 0.65rem 0.75rem !important;
+    margin-bottom: 0.65rem !important;
+  }
+  .print-clean > div:first-child,
+  h1,
+  h2,
+  h3 {
+    break-after: avoid;
+  }
+  .overflow-x-auto {
+    overflow: visible !important;
+  }
+  [data-table-wrap] table {
+    width: 100% !important;
+    min-width: 0 !important;
+    font-size: 9.5px !important;
+    line-height: 1.25 !important;
+  }
+  [data-table-wrap] th,
+  [data-table-wrap] td {
+    padding: 0.25rem 0.3rem !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+  }
+  [data-table-wrap] thead {
+    display: table-header-group;
+  }
+  [data-table-wrap] tr {
+    break-inside: avoid;
+  }
+  [data-table-wrap] .rounded-full {
+    padding: 0.05rem 0.35rem !important;
+    font-size: 9px !important;
+    line-height: 1.2 !important;
+    white-space: normal !important;
   }
 }

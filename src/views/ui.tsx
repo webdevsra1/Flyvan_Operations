@@ -194,13 +194,13 @@ export function DataTable({
 }) {
   const sortable = rows.length > 1;
   const filterable = rows.length >= 6;
-  const thPad = compact ? 'px-2.5 py-2 text-[11px]' : 'px-3.5 py-2.5';
-  const tdPad = compact ? 'whitespace-normal px-2.5 py-2 align-top text-xs text-slate-800' : 'whitespace-pre-line px-3.5 py-2.5 align-top text-slate-800';
+  const thPad = compact ? 'whitespace-normal leading-tight px-2 py-2 text-[11px]' : 'whitespace-nowrap px-3.5 py-2.5';
+  const tdPad = compact ? 'whitespace-normal px-2 py-2 align-top text-xs text-slate-800' : 'whitespace-pre-line px-3.5 py-2.5 align-top text-slate-800';
   const tblCls = tableClassName || 'min-w-full';
   return (
     <div data-table-wrap class="space-y-2">
       {filterable && (
-        <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 no-print">
           <input
             type="search"
             data-table-filter
@@ -218,15 +218,15 @@ export function DataTable({
           <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
             <tr>
               {headers.map((h, colIdx) => (
-                <th scope="col" class={`whitespace-nowrap ${thPad} ${colClasses?.[colIdx] ?? ''}`}>
+                <th scope="col" class={`${thPad} ${colClasses?.[colIdx] ?? ''}`}>
                   {sortable ? (
                     <button
                       type="button"
                       data-sort-th={String(colIdx)}
-                      class="inline-flex items-center gap-1 font-semibold uppercase tracking-wider text-inherit hover:text-brand-700 cursor-pointer"
+                      class="inline-flex items-center gap-1 text-left font-semibold uppercase tracking-wider text-inherit hover:text-brand-700 cursor-pointer"
                     >
                       <span>{h}</span>
-                      <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-60">⇅</span>
+                      <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-60 no-print">⇅</span>
                     </button>
                   ) : (
                     h

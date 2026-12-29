@@ -1736,6 +1736,9 @@ financeRoutes.get('/reports', async (c) => {
         subtitle={`${routes.length} assigned routes · ${routes.reduce((n, r) => n + r.parcels, 0)} planned parcels · ${events.filter((e) => e.kind === 'Split').length} splits · ${events.filter((e) => e.kind === 'Issue').length} issues`}
       >
         <DataTable
+          compact
+          tableClassName="min-w-[640px] lg:min-w-0 w-full table-fixed"
+          colClasses={['w-[15%]', 'w-[13%]', 'w-[10%]', 'w-[14%]', 'w-[10%]', 'w-[10%]', 'w-[28%]']}
           headers={[dates.length ? 'Date' : 'Period', 'Station', 'Routes', 'Planned Parcels', 'Splits', 'Issues', 'Supervisor Review']}
           rows={dayRows}
         />
@@ -1749,6 +1752,9 @@ financeRoutes.get('/reports', async (c) => {
           <p class="text-sm text-slate-500">No driver activity for this period.</p>
         ) : (
           <DataTable
+            compact
+            tableClassName="min-w-[680px] lg:min-w-0 w-full table-fixed"
+            colClasses={['w-[11%]', 'w-[20%]', 'w-[10%]', 'w-[7%]', 'w-[9%]', 'w-[10%]', 'w-[11%]', 'w-[11%]', 'w-[11%]']}
             headers={['Station', 'Driver', 'ID', 'Days', 'Routes', 'Planned', 'Handed Off', 'Received', 'Net Allocated']}
             rows={driverRows}
           />
@@ -1773,6 +1779,22 @@ financeRoutes.get('/reports', async (c) => {
             <p class="text-sm text-slate-500">No invoices entered for this period.</p>
           ) : (
             <DataTable
+              compact
+              tableClassName="min-w-[760px] lg:min-w-0 w-full table-fixed"
+              colClasses={[
+                'w-[10%]',
+                'w-[8%]',
+                'w-[13%]',
+                'w-[7%]',
+                'w-[8%]',
+                'w-[8%]',
+                'w-[8%]',
+                'w-[7%]',
+                'w-[7%]',
+                'w-[7%]',
+                'w-[9%]',
+                'w-[8%]',
+              ]}
               headers={['Week', 'Station', 'Driver', 'ID', 'Intelcom', 'Flyvan', 'Vehicles', 'Ded.', 'Add.', 'WSIB', 'Net Pay', 'Status']}
               rows={invoices.map((r) => {
                 const m = invoiceMath(r);
@@ -1809,6 +1831,20 @@ financeRoutes.get('/reports', async (c) => {
                       <p class="text-xs text-slate-500">No assigned routes.</p>
                     ) : (
                       <DataTable
+                        compact
+                        tableClassName="min-w-[700px] lg:min-w-0 w-full table-fixed"
+                        colClasses={[
+                          'w-[10%]',
+                          'w-[7%]',
+                          'w-[17%]',
+                          'w-[9%]',
+                          'w-[13%]',
+                          'w-[9%]',
+                          'w-[9%]',
+                          'w-[10%]',
+                          'w-[8%]',
+                          'w-[8%]',
+                        ]}
                         headers={['Station', 'Route', 'Original Driver', 'ID', 'Van', 'Planned', 'Handed Off', 'Remaining', 'Wave', 'Est. Time']}
                         rows={dRoutes.map((r) => {
                           const handed = events
@@ -1840,6 +1876,20 @@ financeRoutes.get('/reports', async (c) => {
               <p class="text-sm text-slate-500">No issues or splits recorded.</p>
             ) : (
               <DataTable
+                compact
+                tableClassName="min-w-[720px] lg:min-w-0 w-full table-fixed"
+                colClasses={[
+                  'w-[10%]',
+                  'w-[9%]',
+                  'w-[7%]',
+                  'w-[7%]',
+                  'w-[12%]',
+                  'w-[13%]',
+                  'w-[13%]',
+                  'w-[8%]',
+                  'w-[7%]',
+                  'w-[14%]',
+                ]}
                 headers={['Day', 'Station', 'Route', 'Type', 'Recorded', 'Original Driver', 'Receiving Driver', 'Van', 'Parcels', 'Details']}
                 rows={events.map((e) => [
                   e.day,
