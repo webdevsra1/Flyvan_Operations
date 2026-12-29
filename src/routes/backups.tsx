@@ -125,25 +125,32 @@ backupRoutes.get('/backups', async (c) => {
             </div>
 
             <div class="flex flex-wrap items-center gap-3">
-              <form method="post" action="/backups/run">
-                {configured ? (
+              {configured ? (
+                <form method="post" action="/backups/run">
                   <PrimaryButton label="Run Backup Now" />
-                ) : (
-                  <button
-                    type="submit"
-                    disabled
-                    class="inline-flex h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-brand-600 px-4 text-sm font-semibold text-white shadow-xs opacity-50 cursor-not-allowed"
-                  >
-                    Run Backup Now
-                  </button>
-                )}
-              </form>
-              {settings.clientId && settings.hasClientSecret && (
+                </form>
+              ) : settings.clientId && settings.hasClientSecret ? (
+                <a
+                  href="/backups/oauth/start"
+                  class="inline-flex h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-brand-600 px-4 text-sm font-semibold text-white shadow-xs transition hover:bg-brand-700"
+                >
+                  Connect Google Drive (connect@flyvanexpress.com)
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  class="inline-flex h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-brand-600 px-4 text-sm font-semibold text-white shadow-xs opacity-50 cursor-not-allowed"
+                >
+                  Run Backup Now
+                </button>
+              )}
+              {configured && settings.clientId && settings.hasClientSecret && (
                 <a
                   href="/backups/oauth/start"
                   class="inline-flex h-10 items-center justify-center rounded-lg border border-brand-300 bg-brand-50 px-4 text-sm font-semibold text-brand-700 transition hover:bg-brand-100"
                 >
-                  {configured ? 'Reconnect Google Drive' : 'Connect Google Drive (connect@flyvanexpress.com)'}
+                  Reconnect Google Drive
                 </a>
               )}
               <form method="post" action="/backups/cache/reset">
@@ -322,7 +329,7 @@ backupRoutes.get('/backups/oauth/start', async (c) => {
     httpOnly: true,
     secure: isSecureOrigin(url),
     sameSite: 'Lax',
-    path: '/backups',
+    path: '/',
     maxAge: 600,
   });
 
@@ -343,7 +350,7 @@ backupRoutes.get('/backups/oauth/callback', async (c) => {
   const url = new URL(c.req.url);
   const cookieName = oauthStateCookieName(url);
   const expectedState = getCookie(c, cookieName) ?? '';
-  deleteCookie(c, cookieName, { path: '/backups' });
+  deleteCookie(c, cookieName, { path: '/' });
 
   const oauthError = c.req.query('error');
   if (oauthError) {

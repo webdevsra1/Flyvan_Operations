@@ -1419,6 +1419,24 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
       },
     });
     expect(saveBackupSettings.status).toBe(302);
+
+    // Verify HTTPS /backups/oauth/start works cleanly with __Host-flyvan-gdrive-state cookie (Path=/)
+    const httpsLoginRes = await SELF.fetch('https://ops.flyvanexpress.com/login', {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'https://ops.flyvanexpress.com' },
+      body: new URLSearchParams({ username: 'owneradmin', password: 'StrongAdminPassword123!' }).toString(),
+    });
+    const httpsCookie = httpsLoginRes.headers.get('set-cookie')!.split(';')[0];
+    const oauthStartRes = await SELF.fetch('https://ops.flyvanexpress.com/backups/oauth/start', {
+      redirect: 'manual',
+      headers: { cookie: httpsCookie },
+    });
+    expect(oauthStartRes.status).toBe(302);
+    expect(oauthStartRes.headers.get('location')).toContain('https://accounts.google.com/o/oauth2/v2/auth');
+    expect(oauthStartRes.headers.get('set-cookie')).toContain('__Host-flyvan-gdrive-state=');
+    expect(oauthStartRes.headers.get('set-cookie')).toContain('Path=/');
+
     await saveAppSetting(env.DB, 'gdrive_refresh_token', 'mock-refresh-token', env.DATA_KEY);
     await saveAppSetting(env.DB, 'gdrive_connected_email', 'connect@flyvanexpress.com', env.DATA_KEY);
 
