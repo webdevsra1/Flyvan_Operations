@@ -1539,22 +1539,29 @@ fleetRoutes.get('/fleet', async (c) => {
             </p>
           ) : (
             <div class="overflow-x-auto rounded-xl border border-slate-200">
-              <table data-sort-table="1" data-fleet-overview-table class="min-w-full divide-y divide-slate-200 text-left text-sm">
-                <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
+              <table data-sort-table="1" data-fleet-overview-table class="min-w-[720px] lg:min-w-0 lg:w-full lg:table-fixed divide-y divide-slate-200 text-left text-xs">
+                <thead class="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
                   <tr>
-                    {['Van', 'Category', 'Station', 'Vehicle', 'Plate', 'Status & Alerts'].map((h, colIdx) => (
-                      <th scope="col" class="whitespace-nowrap px-3.5 py-2.5">
+                    {[
+                      { label: 'Van', cls: 'lg:w-34' },
+                      { label: 'Category', cls: 'lg:w-34' },
+                      { label: 'Station', cls: 'lg:w-24' },
+                      { label: 'Vehicle', cls: 'lg:w-40' },
+                      { label: 'Plate', cls: 'lg:w-22' },
+                      { label: 'Status & Alerts', cls: 'lg:w-auto' },
+                    ].map((col, colIdx) => (
+                      <th scope="col" class={`whitespace-nowrap px-2.5 py-2 ${col.cls}`}>
                         <button
                           type="button"
                           data-sort-th={String(colIdx)}
                           class="inline-flex items-center gap-1 font-semibold uppercase tracking-wider text-inherit hover:text-brand-700 cursor-pointer"
                         >
-                          <span>{h}</span>
+                          <span>{col.label}</span>
                           <span data-sort-indicator aria-hidden="true" class="text-[10px] opacity-60">⇅</span>
                         </button>
                       </th>
                     ))}
-                    <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-right">Details</th>
+                    <th scope="col" class="whitespace-nowrap px-2.5 py-2 text-right lg:w-20">Details</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100 bg-white">
@@ -1575,18 +1582,19 @@ fleetRoutes.get('/fleet', async (c) => {
                         data-search={searchStr}
                         class={`cursor-pointer transition ${rowAccent}`}
                       >
-                        <td class="whitespace-nowrap px-3.5 py-2.5 font-semibold text-slate-900">{v.name}</td>
-                        <td class="whitespace-nowrap px-3.5 py-2.5">
+                        <td class="px-2.5 py-2 align-top font-semibold text-slate-900">{v.name}</td>
+                        <td class="whitespace-nowrap px-2.5 py-2 align-top">
                           <Badge text={categoryLabel} tone={v.ownership === 'Company' ? 'blue' : 'slate'} />
                         </td>
-                        <td class="whitespace-nowrap px-3.5 py-2.5">
+                        <td class="whitespace-nowrap px-2.5 py-2 align-top">
                           <Badge text={v.station} tone="purple" />
                         </td>
-                        <td class="whitespace-nowrap px-3.5 py-2.5 text-slate-700">
-                          {v.year} {v.make} {v.model} · {v.vehicle_type}
+                        <td class="px-2.5 py-2 align-top text-slate-700">
+                          <div class="font-medium text-slate-800">{v.year} {v.make} {v.model}</div>
+                          <div class="text-[11px] text-slate-500"> {v.vehicle_type}</div>
                         </td>
-                        <td class="whitespace-nowrap px-3.5 py-2.5 font-mono font-semibold text-slate-800">{v.plate}</td>
-                        <td class="px-3.5 py-2.5">
+                        <td class="whitespace-nowrap px-2.5 py-2 align-top font-mono font-semibold text-slate-800">{v.plate}</td>
+                        <td class="px-2.5 py-2 align-top">
                           <div class="flex flex-wrap gap-1">
                             {v.active === 0 ? (
                               <Badge text="Inactive" tone="red" />
@@ -1611,11 +1619,11 @@ fleetRoutes.get('/fleet', async (c) => {
                             {safetyBadge && <Badge text={safetyBadge.shortText} tone={safetyBadge.tone} />}
                           </div>
                         </td>
-                        <td class="whitespace-nowrap px-3.5 py-2.5 text-right">
+                        <td class="whitespace-nowrap px-2.5 py-2 align-top text-right">
                           <button
                             type="button"
                             data-fleet-select={`van-${v.id}`}
-                            class="inline-flex items-center rounded-lg border border-brand-200 bg-brand-50 px-2.5 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-100 cursor-pointer"
+                            class="inline-flex items-center rounded-lg border border-brand-200 bg-brand-50 px-2 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-100 cursor-pointer"
                           >
                             View →
                           </button>
@@ -1640,20 +1648,22 @@ fleetRoutes.get('/fleet', async (c) => {
                         data-search={searchStr}
                         class={`cursor-pointer transition ${rowAccent}`}
                       >
-                        <td class="whitespace-nowrap px-3.5 py-2.5 font-mono font-bold text-brand-700">
-                          {d.van_name || 'Own Van'} <span class="font-sans text-xs font-normal text-slate-500">({d.name})</span>
+                        <td class="px-2.5 py-2 align-top">
+                          <div class="font-mono font-bold text-brand-700">{d.van_name || 'Own Van'}</div>
+                          <div class="text-[11px] font-normal text-slate-500"> ({d.name})</div>
                         </td>
-                        <td class="whitespace-nowrap px-3.5 py-2.5">
+                        <td class="whitespace-nowrap px-2.5 py-2 align-top">
                           <Badge text="Driver Owned" tone="slate" />
                         </td>
-                        <td class="whitespace-nowrap px-3.5 py-2.5">
+                        <td class="whitespace-nowrap px-2.5 py-2 align-top">
                           <Badge text={d.station} tone="purple" />
                         </td>
-                        <td class="whitespace-nowrap px-3.5 py-2.5 text-slate-700">
-                          {vehicleLabel} · {d.vehicle_type}
+                        <td class="px-2.5 py-2 align-top text-slate-700">
+                          <div class="font-medium text-slate-800">{vehicleLabel}</div>
+                          <div class="text-[11px] text-slate-500"> {d.vehicle_type}</div>
                         </td>
-                        <td class="whitespace-nowrap px-3.5 py-2.5 font-mono font-semibold text-slate-800">{d.plate || '—'}</td>
-                        <td class="px-3.5 py-2.5">
+                        <td class="whitespace-nowrap px-2.5 py-2 align-top font-mono font-semibold text-slate-800">{d.plate || '—'}</td>
+                        <td class="px-2.5 py-2 align-top">
                           <div class="flex flex-wrap gap-1">
                             {d.status === 'Inactive' ? (
                               <Badge text="Inactive" tone="red" />
@@ -1671,11 +1681,11 @@ fleetRoutes.get('/fleet', async (c) => {
                             {safetyBadge && <Badge text={safetyBadge.shortText} tone={safetyBadge.tone} />}
                           </div>
                         </td>
-                        <td class="whitespace-nowrap px-3.5 py-2.5 text-right">
+                        <td class="whitespace-nowrap px-2.5 py-2 align-top text-right">
                           <button
                             type="button"
                             data-fleet-select={`owned-${d.driver_id}`}
-                            class="inline-flex items-center rounded-lg border border-brand-200 bg-brand-50 px-2.5 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-100 cursor-pointer"
+                            class="inline-flex items-center rounded-lg border border-brand-200 bg-brand-50 px-2 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-100 cursor-pointer"
                           >
                             View →
                           </button>
