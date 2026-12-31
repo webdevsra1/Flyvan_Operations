@@ -161,18 +161,22 @@ userRoutes.get('/users', async (c) => {
                 <span class="text-xs text-slate-500">Created {u.created_at.slice(0, 10)}</span>
               </div>
 
-              <div class="mt-3 grid gap-3 lg:grid-cols-3">
-                <form method="post" action={`/users/${u.id}/update`} class="flex flex-wrap items-end gap-2 lg:col-span-2">
-                  <Field label="Full Name" className="min-w-[160px] flex-1">
+              <div class="mt-3 space-y-3">
+                <form
+                  method="post"
+                  action={`/users/${u.id}/update`}
+                  class="grid items-end gap-2.5 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_8.5rem_8rem_7rem_auto]"
+                >
+                  <Field label="Full Name">
                     <input name="full_name" type="text" required maxlength={100} value={u.full_name} />
                   </Field>
-                  <Field label="Role" className="w-36">
+                  <Field label="Role">
                     <select name="role" data-role-select>
                       <option value="supervisor" selected={u.role === 'supervisor'}>Supervisor</option>
                       <option value="admin" selected={u.role === 'admin'}>Admin</option>
                     </select>
                   </Field>
-                  <div data-role-station class={u.role === 'admin' ? 'hidden w-32' : 'w-32'}>
+                  <div data-role-station class={u.role === 'admin' ? 'hidden' : ''}>
                     <Field label="Station" required>
                       <select name="station" required={u.role !== 'admin'}>
                         {STATIONS.map((s) => (
@@ -181,12 +185,15 @@ userRoutes.get('/users', async (c) => {
                       </select>
                     </Field>
                   </div>
-                  <div data-role-all-stations class={u.role === 'admin' ? 'w-32' : 'hidden w-32'}>
-                    <div class="flex h-10 items-center justify-center rounded-lg border border-brand-200 bg-brand-50 px-2.5 text-center text-xs font-semibold text-brand-700">
-                      All stations
+                  <div data-role-all-stations class={u.role === 'admin' ? '' : 'hidden'}>
+                    <div class="flex flex-col gap-1.5">
+                      <span class="block text-xs font-semibold uppercase tracking-wide leading-4 text-slate-700">Station</span>
+                      <div class="flex h-10 w-full items-center justify-center rounded-lg border border-brand-200 bg-brand-50 px-2.5 text-center text-xs font-semibold text-brand-700">
+                        All stations
+                      </div>
                     </div>
                   </div>
-                  <Field label="Status" className="w-28">
+                  <Field label="Status">
                     <select name="active">
                       <option value="1" selected={u.active === 1}>Active</option>
                       <option value="0" selected={u.active === 0}>Disabled</option>
@@ -194,20 +201,27 @@ userRoutes.get('/users', async (c) => {
                   </Field>
                   <button
                     type="submit"
-                    class="inline-flex h-10 shrink-0 items-center justify-center rounded-lg bg-slate-800 px-3.5 text-xs font-semibold text-white hover:bg-slate-900 cursor-pointer"
+                    class="inline-flex h-10 shrink-0 items-center justify-center rounded-lg bg-slate-800 px-4 text-xs font-semibold text-white hover:bg-slate-900 cursor-pointer"
                   >
                     Save
                   </button>
                 </form>
 
-                <div class="flex flex-wrap items-end justify-end gap-2">
-                  <form method="post" action={`/users/${u.id}/reset-password`} class="flex flex-1 items-end gap-2">
-                    <Field label="New Password (blank = auto)" className="flex-1 min-w-[150px]">
-                      <input name="password" type="password" minlength={10} maxlength={128} autocomplete="new-password" />
+                <div class="flex flex-wrap items-end justify-between gap-2.5 border-t border-slate-200/80 pt-3">
+                  <form method="post" action={`/users/${u.id}/reset-password`} class="flex flex-1 flex-wrap items-end gap-2 sm:max-w-md">
+                    <Field label="New Password" className="min-w-[180px] flex-1">
+                      <input
+                        name="password"
+                        type="password"
+                        minlength={10}
+                        maxlength={128}
+                        autocomplete="new-password"
+                        placeholder="Leave blank to auto-generate"
+                      />
                     </Field>
                     <button
                       type="submit"
-                      class="inline-flex h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      class="inline-flex h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
                     >
                       Reset PW
                     </button>
@@ -223,7 +237,7 @@ userRoutes.get('/users', async (c) => {
                     >
                       <button
                         type="submit"
-                        class="inline-flex h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-rose-300 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                        class="inline-flex h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-rose-300 bg-rose-50 px-3.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
                       >
                         Remove
                       </button>
