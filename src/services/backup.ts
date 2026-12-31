@@ -1219,6 +1219,138 @@ export async function runGoogleDriveBackup(
   }
 }
 
+async function purgeOrphanedR2Objects(env: Env): Promise<number> {
+  const [cdRes, lpRes, dvRes, csRes, icRes, flRes, invSrcRes, invGenRes] = await env.DB.batch([
+    env.DB.prepare('SELECT r2_key FROM contract_documents WHERE r2_key IS NOT NULL'),
+    env.DB.prepare('SELECT r2_key FROM licence_photos WHERE r2_key IS NOT NULL'),
+    env.DB.prepare('SELECT r2_key FROM driver_vehicles WHERE r2_key IS NOT NULL'),
+    env.DB.prepare('SELECT personalized_r2_key AS r2_key FROM contract_signatures WHERE personalized_r2_key IS NOT NULL'),
+    env.DB.prepare('SELECT personalized_r2_key AS r2_key FROM invite_contracts WHERE personalized_r2_key IS NOT NULL'),
+    env.DB.prepare('SELECT registration_r2_key AS r2_key FROM fleet WHERE registration_r2_key IS NOT NULL'),
+    env.DB.prepare('SELECT source_pdf_r2_key AS r2_key FROM invoice_checks WHERE source_pdf_r2_key IS NOT NULL'),
+    env.DB.prepare('SELECT generated_pdf_r2_key AS r2_key FROM invoice_checks WHERE generated_pdf_r2_key IS NOT NULL'),
+  ]);
+  const referencedKeys = new Set<string>();
+  for (const res of [cdRes, lpRes, dvRes, csRes, icRes, flRes, invSrcRes, invGenRes]) {
+    for (const row of res.results as Array<{ r2_key?: string | null }>) {
+      if (row.r2_key) referencedKeys.add(row.r2_key);
+    }
+  }
+  let deletedCount = 0;
+  let cursor: string | undefined;
+  do {
+    const listed = await env.FILES.list({ cursor, limit: 500 });
+    const orphanKeys = listed.objects.map((o) => o.key).filter((k) => !referencedKeys.has(k));
+    if (orphanKeys.length > 0) {
+      await env.FILES.delete(orphanKeys);
+      deletedCount += orphanKeys.length;
+    }
+    cursor = listed.truncated ? listed.cursor : undefined;
+  } while (cursor);
+  return deletedCount;
+}
+
+export async function clearGoogleDriveBackups(
+  env: Env,
+  fetchFn?: typeof fetch,
+): Promise<{ trashedCount: number; deletedR2Count: number }> {
+  const settings = await loadBackupSettings(env.DB, env);
+  if (!isBackupConfigured(settings)) {
+    throw new Error('Google Drive is not connected yet.');
+  }
+
+  const accessToken = await refreshGoogleAccessToken(
+    {
+      clientId: settings.clientId,
+      clientSecret: settings.clientSecret,
+      refreshToken: settings.refreshToken,
+    },
+    fetchFn,
+  );
+  const drive = new GDriveClient(accessToken, fetchFn);
+
+  let rootId = settings.rootFolderId;
+  if (rootId) {
+    const ok = await drive.verifyFolderExists(rootId);
+    if (!ok) {
+      throw new Error(`Configured Google Drive Root Folder ID (${rootId}) was not found or is trashed.`);
+    }
+  } else {
+    const cachedRoot = await env.DB.prepare("SELECT gdrive_folder_id FROM backup_folders WHERE path = '__root__'").first<{
+      gdrive_folder_id: string;
+    }>();
+    if (cachedRoot?.gdrive_folder_id && (await drive.verifyFolderExists(cachedRoot.gdrive_folder_id))) {
+      rootId = cachedRoot.gdrive_folder_id;
+    } else {
+      rootId = await drive.findOrCreateFolder(settings.folderName || DEFAULT_FOLDER_NAME, null);
+    }
+  }
+
+  const children = await drive.listChildren(rootId);
+  let trashedCount = 0;
+  for (const child of children) {
+    await drive.trashFile(child.id);
+    trashedCount++;
+  }
+
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM backup_files'),
+    env.DB.prepare('DELETE FROM backup_folders'),
+    env.DB.prepare('DELETE FROM backup_runs'),
+  ]);
+
+  const deletedR2Count = await purgeOrphanedR2Objects(env);
+  return { trashedCount, deletedR2Count };
+}
+
+export async function clearAllOperationsData(
+  env: Env,
+  fetchFn?: typeof fetch,
+): Promise<{ trashedDriveCount: number; deletedR2Count: number; driveWarning?: string }> {
+  let trashedDriveCount = 0;
+  let driveWarning: string | undefined;
+
+  const settings = await loadBackupSettings(env.DB, env);
+  if (isBackupConfigured(settings)) {
+    try {
+      const res = await clearGoogleDriveBackups(env, fetchFn);
+      trashedDriveCount = res.trashedCount;
+    } catch (err) {
+      driveWarning = err instanceof Error ? err.message : 'Could not clear Google Drive folder.';
+    }
+  }
+
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM driver_van_overrides'),
+    env.DB.prepare('DELETE FROM availability'),
+    env.DB.prepare('DELETE FROM route_events'),
+    env.DB.prepare('DELETE FROM routes'),
+    env.DB.prepare('DELETE FROM route_plans'),
+    env.DB.prepare('DELETE FROM dispatch_reviews'),
+    env.DB.prepare('DELETE FROM invoice_checks'),
+    env.DB.prepare('DELETE FROM fleet_mileage'),
+    env.DB.prepare('DELETE FROM fleet_repairs'),
+    env.DB.prepare('DELETE FROM fleet'),
+    env.DB.prepare('DELETE FROM contract_signatures'),
+    env.DB.prepare('DELETE FROM invite_contracts'),
+    env.DB.prepare('DELETE FROM invites'),
+    env.DB.prepare('DELETE FROM submissions'),
+    env.DB.prepare('DELETE FROM driver_vehicles'),
+    env.DB.prepare('DELETE FROM licence_photos'),
+    env.DB.prepare('DELETE FROM drivers'),
+    env.DB.prepare('DELETE FROM backup_files'),
+    env.DB.prepare('DELETE FROM backup_folders'),
+    env.DB.prepare('DELETE FROM backup_runs'),
+    env.DB.prepare('DELETE FROM audit_logs'),
+    env.DB.prepare(
+      "DELETE FROM sqlite_sequence WHERE name IN ('drivers','submissions','contract_signatures','fleet','fleet_repairs','routes','route_events','invoice_checks','backup_runs','audit_logs')",
+    ),
+  ]);
+
+  const deletedR2Count = await purgeOrphanedR2Objects(env);
+  return { trashedDriveCount, deletedR2Count, driveWarning };
+}
+
 export function formatBackupBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;

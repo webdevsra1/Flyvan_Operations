@@ -2,7 +2,7 @@ import { SELF, env } from 'cloudflare:test';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { dayNow, effectiveDateToronto, offsetDay, weekStart, weekdayIndex } from '../src/lib/constants';
-import { runGoogleDriveBackup, saveAppSetting } from '../src/services/backup';
+import { clearGoogleDriveBackups, runGoogleDriveBackup, saveAppSetting } from '../src/services/backup';
 import { extractFirstPageLayoutText } from '../src/services/pdf';
 
 declare const __TEST_DRIVER_PDF_B64__: string;
@@ -1707,6 +1707,39 @@ describe('Flyvan Operations end-to-end Workers suite', () => {
     });
     expect(asyncRunRes.status).toBe(202);
     expect(await asyncRunRes.json()).toMatchObject({ ok: true, status: 'running' });
+
+    expect(backupsPageAfter).toContain('/backups/drive/clear');
+    expect(backupsPageAfter).toContain('/backups/data/clear');
+    const cleared = await clearGoogleDriveBackups(env, mockDriveFetch);
+    expect(cleared.trashedCount).toBeGreaterThanOrEqual(4);
+    const statusAfterClear = await (await admin.request('/backups/status')).json();
+    expect(statusAfterClear).toMatchObject({ ok: true, trackedFiles: 0, run: null });
+
+    const { clearAllOperationsData } = await import('../src/services/backup');
+    const fullClear = await clearAllOperationsData(env, mockDriveFetch);
+    expect(fullClear.deletedR2Count).toBeGreaterThanOrEqual(1);
+    const counts = await env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM users) AS users,
+              (SELECT COUNT(*) FROM contract_documents) AS contracts,
+              (SELECT COUNT(*) FROM app_settings) AS settings,
+              (SELECT COUNT(*) FROM station_commission) AS commissions,
+              (SELECT COUNT(*) FROM drivers) AS drivers,
+              (SELECT COUNT(*) FROM fleet) AS fleet,
+              (SELECT COUNT(*) FROM routes) AS routes,
+              (SELECT COUNT(*) FROM invoice_checks) AS invoices,
+              (SELECT COUNT(*) FROM audit_logs) AS audit_logs`,
+    ).first<Record<string, number>>();
+    expect(counts).toMatchObject({
+      drivers: 0,
+      fleet: 0,
+      routes: 0,
+      invoices: 0,
+      audit_logs: 0,
+    });
+    expect(counts!.users).toBeGreaterThanOrEqual(1);
+    expect(counts!.contracts).toBeGreaterThanOrEqual(1);
+    expect(counts!.settings).toBeGreaterThanOrEqual(1);
+    expect(counts!.commissions).toBe(2);
 
     // Sanity check AI binding exists in environment
     expect(env.AI).toBeDefined();

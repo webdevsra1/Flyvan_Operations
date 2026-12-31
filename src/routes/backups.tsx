@@ -6,6 +6,8 @@ import { emailSchema } from '../lib/validation';
 import { recordAudit } from '../services/audit';
 import { getClientIp, isSecureOrigin, issueSession, type AppVariables } from '../services/auth';
 import {
+  clearAllOperationsData,
+  clearGoogleDriveBackups,
   createBackupRunRecord,
   expireStaleRunningBackups,
   formatBackupBytes,
@@ -325,10 +327,38 @@ backupRoutes.get('/backups', async (c) => {
               <SecondaryButton label="Reset Sync Cache" type="submit" />
             </form>
             {configured && (
-              <form method="post" action="/backups/disconnect">
-                <SecondaryButton label="Disconnect Google Drive Token" type="submit" />
-              </form>
+              <>
+                <form
+                  method="post"
+                  action="/backups/drive/clear"
+                  data-confirm-title="Clear Google Drive Backups?"
+                  data-confirm-body="This will move all existing backup folders and files inside your Google Drive backup folder to Trash and clear local backup logs. Your Google Drive connection stays active."
+                  data-confirm-label="Yes, Clear Drive Backups"
+                >
+                  <SecondaryButton
+                    label="Clear Google Drive Backups"
+                    type="submit"
+                    className="border-rose-300 text-rose-700 hover:bg-rose-50"
+                  />
+                </form>
+                <form method="post" action="/backups/disconnect">
+                  <SecondaryButton label="Disconnect Google Drive Token" type="submit" />
+                </form>
+              </>
             )}
+            <form
+              method="post"
+              action="/backups/data/clear"
+              data-confirm-title="Clear All Operations & Test Data?"
+              data-confirm-body="This permanently deletes all drivers, fleet vans, availability, dispatch routes/splits, invoices, signed contracts, audit logs, uploaded driver/fleet files, and existing Google Drive backups. User logins, Google Drive connection, commission rates, and active contract templates will be kept."
+              data-confirm-label="Yes, Clear All Data"
+            >
+              <SecondaryButton
+                label="Clear All Operations & Test Data"
+                type="submit"
+                className="border-rose-400 text-rose-800 hover:bg-rose-50"
+              />
+            </form>
           </div>
         </div>
       </details>
@@ -599,6 +629,65 @@ backupRoutes.post('/backups/cache/reset', async (c) => {
     dataKey: c.env.DATA_KEY,
   });
   return c.redirect('/backups?success=' + encodeURIComponent('Cleared backup sync cache. Next run will re-upload all folders and files.'));
+});
+
+backupRoutes.post('/backups/drive/clear', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+  if (!user.isAdmin) return c.text('Admin access required.', 403);
+
+  try {
+    const { trashedCount, deletedR2Count } = await clearGoogleDriveBackups(c.env);
+    await recordAudit({
+      db: c.env.DB,
+      actorUserId: user.id,
+      actorUsername: user.username,
+      action: 'backup_drive_cleared',
+      targetType: 'backup',
+      targetId: dayNow(),
+      details: { trashedCount, deletedR2Count },
+      ip: getClientIp(c),
+      dataKey: c.env.DATA_KEY,
+    });
+    return c.redirect(
+      '/backups?success=' +
+        encodeURIComponent(
+          `Moved ${trashedCount} backup folder(s)/file(s) to Google Drive Trash, deleted ${deletedR2Count} orphaned file(s), and cleared backup logs.`,
+        ),
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to clear Google Drive backups.';
+    return c.redirect('/backups?error=' + encodeURIComponent(msg));
+  }
+});
+
+backupRoutes.post('/backups/data/clear', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/login');
+  if (!user.isAdmin) return c.text('Admin access required.', 403);
+
+  try {
+    const { trashedDriveCount, deletedR2Count, driveWarning } = await clearAllOperationsData(c.env);
+    await recordAudit({
+      db: c.env.DB,
+      actorUserId: user.id,
+      actorUsername: user.username,
+      action: 'operations_data_cleared',
+      targetType: 'system',
+      targetId: dayNow(),
+      details: { trashedDriveCount, deletedR2Count, driveWarning: driveWarning ?? null },
+      ip: getClientIp(c),
+      dataKey: c.env.DATA_KEY,
+    });
+    const baseMsg = `Cleared all operations & test data (${deletedR2Count} stored file(s) removed, ${trashedDriveCount} Google Drive folder(s) trashed). User accounts, Drive connection, commissions, and contract templates were kept.`;
+    if (driveWarning) {
+      return c.redirect('/backups?error=' + encodeURIComponent(`${baseMsg} Google Drive warning: ${driveWarning}`));
+    }
+    return c.redirect('/backups?success=' + encodeURIComponent(baseMsg));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to clear operations data.';
+    return c.redirect('/backups?error=' + encodeURIComponent(msg));
+  }
 });
 
 backupRoutes.post('/backups/run', async (c) => {
